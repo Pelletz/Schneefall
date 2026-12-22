@@ -104,6 +104,8 @@ final class SnowmanLayer: CALayer {
         var hatX = 0, hatY = 0, hasHat = true, isRed = false, showsFace = true, showsBody = true
         /// Quarter turns clockwise.
         var turns = 0
+        /// Degrees clockwise.
+        var tilt = 0.0
         var wide = 1.0, tall = 1.0
         var flutter = 0
     }
@@ -186,7 +188,7 @@ final class SnowmanLayer: CALayer {
         case .snowAngel:
             look.turns = 3
             look.eyes = "happy"
-            look.left = f < 4 ? (9, 27 + f) : (9, 35 - f)
+            look.left = nil   // it would lift him off the ground
             look.right = f < 4 ? (31, 27 + f) : (31, 35 - f)
         case .sneeze:
             look.left = (12, 35); look.right = (28, 35)
@@ -237,11 +239,15 @@ final class SnowmanLayer: CALayer {
             look.left = (15, 31 + f % 2); look.right = (29, 31 - f % 2)
             look.eyes = "sly"; look.eyeX = 1
         case .slip:
-            look.eyes = f < 5 ? "wide" : "dead"; look.mouth = "o"
-            look.left = (9, 26); look.right = (31, 26)
-            look.turns = f < 1 ? 0 : 3
-            look.y = [0, -8, -10, -5, 0, 0, 0, 0][f]
-            if f > 3 { over(star, 8 + f, 24); over(star, 32 - f, 22) }
+            // The feet go forward, he lands on his back and sits up again.
+            look.tilt = [-15, -45, -75, -90, -90, -90, -90, -40][f]
+            look.y = [0, -3, -5, 0, 0, 0, 0, 0][f]
+            look.eyes = f < 4 ? "wide" : "dead"; look.mouth = "o"
+            look.left = f < 2 ? (9, 24) : nil   // the arm below him would lift him off the ground
+            look.right = [(32, 24), (32, 22), (33, 26), (33, 24), (32, 28), (33, 30), (32, 31), (31, 28)][f]
+            if f < 2 { over(["W..", ".WW"], 28 + f * 3, 38 - f) }
+            if f == 3 { over(["W...W", ".W.W."], 0, 38); over(["W...W", ".W.W."], 34, 38) }
+            if f > 3 && f < 7 { over(star, 2 + (f - 4) * 4, 17); over(star, 12 - (f - 4) * 3, 20) }
 
         case .push:
             look.x = f < 2 ? 0 : 1; look.headX = 2; look.headY = odd ? 2 : 1; look.eyes = "effort"
@@ -263,10 +269,16 @@ final class SnowmanLayer: CALayer {
                 c.mitten(22, 33); c.mitten((23 + tip.0) / 2 - 1, (34 + tip.1) / 2 - 1)
             }
         case .kick:
-            look.left = (9, 30); look.right = (30, 28); look.headX = odd ? -1 : 0; look.eyes = "sly"
-            look.x = f == 1 ? -1 : 0
-            over(["HHH.", "HHHH"], f == 1 ? 33 : f == 2 ? 31 : 26, f == 1 ? 37 : 40)
-            if f == 1 { overLine(27, 39, 33, 38, "B"); over(["W.W", ".W.", "W.W"], 38, 35) }
+            // Swings back, kicks, and the foot comes down again. The leg stays attached.
+            look.eyes = "sly"
+            look.x = [1, 0, -2, -1][f]; look.headX = [1, 0, -2, -1][f]; look.y = f == 2 ? -1 : 0
+            look.left = [(8, 34), (9, 30), (7, 24), (8, 28)][f]; look.right = [(31, 26), (30, 28), (30, 32), (30, 30)][f]
+            switch f {
+            case 0: over(["HHH.", "HHHH"], 13, 40)
+            case 2: over(["......HH", "......HH", "...WWHHH", "WWWWWHHH", "LLLL...."], 24, 34); over(["W.W", ".W.", "W.W"], 34, 33)
+            case 3: over(["WW....", "LWWHH.", ".LLHHH"], 24, 38)
+            default: over(["HHH.", "HHHH"], 24, 40)
+            }
         case .blow:
             look.left = nil; look.right = (28, 34); look.eyes = "closed"; look.headX = -1; look.flutter = odd ? 4 : 3; look.hatX = -1
             over(["..rrrr..........", ".rrrrrrmmmm.....", "rrErrrrMMMMMmmmm", "rrrrrrrMMMMMMMMM", ".rrrr......mmmmm"], 22, 34)
@@ -437,7 +449,7 @@ final class SnowmanLayer: CALayer {
     }
 
     private static func figure(_ c: inout Pixels, _ l: Look) {
-        let isPlain = l.turns == 0 && l.wide == 1 && l.tall == 1
+        let isPlain = l.turns == 0 && l.tilt == 0 && l.wide == 1 && l.tall == 1
         var own = c
         if !isPlain { own.clear() }
         let x = l.x, y = isPlain ? l.y : 0, hx = 14 + x + l.headX, hy = 23 + y + l.headY
@@ -453,7 +465,7 @@ final class SnowmanLayer: CALayer {
         own.stamp(["RRRRRRRRRR", "DRRRDRRRDD"], 16 + x + l.headX / 2, 32 + y + sink)
         own.stamp(["RR", "RD", "RR", "DR"], 16 + x - l.flutter, 34 + y + sink - (l.flutter > 1 ? 1 : 0))
         if let right = l.right { own.line(26 + x, 35 + y, right.0 + x, right.1 + y, "B"); own.mitten(right.0 + x - 1, right.1 + y - 1) }
-        if isPlain { c = own } else { c.lay(own, turns: l.turns, wide: l.wide, tall: l.tall, y: l.y) }
+        if isPlain { c = own } else { c.lay(own, turns: l.turns, tilt: l.tilt, wide: l.wide, tall: l.tall, y: l.y) }
     }
 
     private static func hat(_ c: inout Pixels, _ x: Int, _ y: Int) {
@@ -564,12 +576,16 @@ struct Pixels {
     }
 
     /// Copies a figure onto this canvas, turned or squashed, with its lowest pixel on the ground.
-    mutating func lay(_ other: Pixels, turns: Int, wide: Double, tall: Double, y up: Int) {
+    mutating func lay(_ other: Pixels, turns: Int, tilt: Double, wide: Double, tall: Double, y up: Int) {
         let cx = left + 20, cy = above + 30
         var spots: [(x: Int, y: Int, color: UInt32)] = []
         for y in 0..<rows { for x in 0..<columns {
             var sx = x - cx, sy = y - cy
             for _ in 0..<turns { (sx, sy) = (sy, -sx) }
+            if tilt != 0 {
+                let a = tilt * .pi / 180, dx = Double(sx), dy = Double(sy)
+                sx = Int((dx * cos(a) + dy * sin(a)).rounded()); sy = Int((dy * cos(a) - dx * sin(a)).rounded())
+            }
             if wide != 1 || tall != 1 { sx = Int((Double(sx) / wide).rounded()); sy = Int((Double(sy - 11) / tall).rounded()) + 11 }
             let ox = sx + cx, oy = sy + cy
             if ox >= 0, oy >= 0, ox < columns, oy < rows, other.data[oy * columns + ox] != 0 { spots.append((x, y, other.data[oy * columns + ox])) }

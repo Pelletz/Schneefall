@@ -731,6 +731,7 @@ extension Snow {
             let isToss = method == .toss, beat: Float = (isToss ? 1 : 0.5) / max(1, hurry * 0.6)
             set(&man, isToss ? .toss : .kick)
             let u = (t / beat).truncatingRemainder(dividingBy: 1)
+            man.poseTime = u * Float(man.pose.length) / Pose.framesPerSecond   // the picture keeps time with the snow
             if u < 0.35 { man.load += take(&p, man.x + side * 8, man.x + side * 44, most: max(0, (isToss ? isGround ? 190 : 900 : 220) - man.load) * min(1, 12 * dt)) }
             else if man.load > 0, u > 0.5 {
                 // Over the heap in front of him, not against it.
