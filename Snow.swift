@@ -28,25 +28,12 @@ struct Ball {
     var snow: Float
     /// The drift it lies on, `nil` while falling.
     var on: UInt32?
+    var id = 0
+    /// A snowman has it.
+    var isHeld = false
+    /// The snowman who threw it.
+    var thrower: Int?
     var radius: Float { (snow * Drift.columnWidth / .pi).squareRoot() }
-}
-
-/// Pushes snow along the ground with a shovel until it falls off the side of the screen.
-struct Snowman {
-    /// Distance from the snowman to the blade.
-    static let reach: Float = 31
-    /// The most snow the shovel can move at once. The rest stays behind.
-    static let strength: Float = 1000
-    var x: Float
-    /// 1 to the right, -1 to the left.
-    var facing: Float = 1
-    /// Where the snowman is walking. `nil` while standing or pushing.
-    var target: Float?
-    /// Whether to push once there, or just take a break.
-    var wantsToPush = false
-    var isPushing = false
-    var rest: Float = 0
-    var blade: Float { x + facing * Self.reach }
 }
 
 struct Window {
@@ -155,14 +142,17 @@ final class Snow {
     let top: Float
     var intensity: Float = 1
     private(set) var flakes: [Flake] = []
-    private(set) var chunks: [Chunk] = []
+    var chunks: [Chunk] = []
     private var mouse: (x: Float, y: Float, vx: Float, vy: Float)?
-    private(set) var drifts: [UInt32: Drift] = [:]
+    var drifts: [UInt32: Drift] = [:]
     /// Drifts whose window is on screen right now.
     private(set) var visible: [UInt32] = []
-    private(set) var ground: Drift
+    var ground: Drift
     var snowmen: [Snowman]
-    var balls: [Ball] = []
+    var balls: [Ball] = [], ballCount = 0
+    var climberCount = 0, climberPause: Float = 5, sinceMischief: [Int: Int] = [:]
+    /// Only set by the self-test.
+    var nextDescent: Descent?
     /// Next to the window ids, which start at 1.
     static let groundID: UInt32 = 0
     private var time: Float = 0, remainder: Float = 0
@@ -170,7 +160,7 @@ final class Snow {
     init(width: Float, height: Float, top: Float) {
         self.width = width; self.height = height; self.top = top
         ground = Drift(x: -30, y: height, width: width + 60, maxHeight: 30, wave: 1)
-        snowmen = [0.25, 0.75].map { Snowman(x: width * $0) }
+        snowmen = [Snowman(id: 0, style: 0, x: width * 0.25), Snowman(id: 1, style: 1, x: width * 0.75)]
     }
 
     /// `windows` from front to back. `exists` tells closed windows from minimized ones or ones on another Space.
@@ -263,7 +253,7 @@ final class Snow {
                 chunks[i].spin += mouse!.vx * 0.0006
             }
         }
-        for i in balls.indices where balls[i].on == nil && hypot(new.x - balls[i].x, new.y - balls[i].y + balls[i].radius) < balls[i].radius + 10 {
+        for i in balls.indices where balls[i].on == nil && !balls[i].isHeld && hypot(new.x - balls[i].x, new.y - balls[i].y + balls[i].radius) < balls[i].radius + 10 {
             balls[i].vx = max(-500, min(500, mouse!.vx * 0.6))
         }
         var pushed = roll(Self.groundID, &ground, from: old.x, to: new.x, y: new.y)
@@ -275,7 +265,7 @@ final class Snow {
     private func roll(_ id: UInt32, _ p: inout Drift, from: Float, to: Float, y: Float) -> Bool {
         guard y < p.y + 14 else { return false }
         let direction: Float = to < from ? -1 : 1, way = abs(to - from)
-        var k = balls.indices.filter { balls[$0].on == id && abs(balls[$0].x - to) < balls[$0].radius + 14 + way }
+        var k = balls.indices.filter { balls[$0].on == id && !balls[$0].isHeld && abs(balls[$0].x - to) < balls[$0].radius + 14 + way }
             .min { abs(balls[$0].x - to) < abs(balls[$1].x - to) }
         if y > p.y - p.maxHeight * 2.5 {
             let radius: Float = 8, thin: Float = 2   // a thin layer always stays
@@ -323,11 +313,11 @@ final class Snow {
     }
 
     /// Whether any ball is moving.
-    var isRolling: Bool { balls.contains { $0.on == nil || abs($0.vx) > 2 } }
+    var isRolling: Bool { balls.contains { $0.on == nil || abs($0.vx) > 2 || $0.isHeld } }
 
     private func stepBalls(_ dt: Float) {
         var gone: [Int] = []
-        for k in balls.indices {
+        for k in balls.indices where !balls[k].isHeld {
             if let id = balls[k].on {
                 let holds = change(id) { p in
                     let c = Int(((balls[k].x - p.x) / Drift.columnWidth).rounded(.down))
@@ -343,8 +333,8 @@ final class Snow {
                 } ?? false
                 if !holds { balls[k].on = nil; balls[k].vy = 0 }
                 if id == Self.groundID {
-                    for man in snowmen where man.isPushing && abs(balls[k].x - man.blade) < balls[k].radius + 8 {
-                        balls[k].x = man.blade + man.facing * (balls[k].radius + 2)
+                    for man in snowmen where (man.isClearing || man.pose == .push) && man.place == id && abs(balls[k].x - man.x - man.facing * 31) < balls[k].radius + 8 {
+                        balls[k].x = man.x + man.facing * 31 + man.facing * (balls[k].radius + 2)
                         balls[k].vx = man.facing * 50
                     }
                 }
@@ -353,6 +343,17 @@ final class Snow {
                 balls[k].vy = min(1000, balls[k].vy + 900 * dt)
                 balls[k].x += balls[k].vx * dt; balls[k].y += balls[k].vy * dt
                 balls[k].angle += balls[k].vx * dt / max(balls[k].radius, 2)
+                // Someone in the way?
+                let b = balls[k]
+                if let i = snowmen.firstIndex(where: {
+                    $0.place != nil && $0.id != b.thrower && $0.pose != .dodge && abs($0.x - b.x) < b.radius * 0.8 + 12
+                        && b.y > height - $0.y - 46 && b.y - 2 * b.radius < height - $0.y && hypot(b.vx, b.vy) > 150
+                }) {
+                    _ = change(snowmen[i].place!) { p in shatter(b, on: &p, at: Int((snowmen[i].x - p.x) / Drift.columnWidth), loose: 0.2) }
+                    hit(i, by: b)
+                    gone.append(k)
+                    continue
+                }
                 for id in visible + [Self.groundID] {
                     let burst = change(id) { p -> Bool? in
                         let c = Int(((balls[k].x - p.x) / Drift.columnWidth).rounded(.down))
@@ -371,7 +372,7 @@ final class Snow {
         }
         for k in Set(gone).sorted(by: >) { balls.remove(at: k) }
         // Balls bump into each other.
-        for i in balls.indices { for j in balls.indices where j > i && balls[i].on != nil && balls[i].on == balls[j].on {
+        for i in balls.indices { for j in balls.indices where j > i && !balls[i].isHeld && !balls[j].isHeld && balls[i].on != nil && balls[i].on == balls[j].on {
             let distance = balls[j].x - balls[i].x, overlap = 2 * (balls[i].radius * balls[j].radius).squareRoot() - abs(distance)
             guard overlap > 0 else { continue }
             let side: Float = distance < 0 ? -1 : 1
@@ -381,21 +382,21 @@ final class Snow {
     }
 
     /// The ball turns back into loose snow: a mound where it hit and crumbs flying off.
-    private func shatter(_ b: Ball, on p: inout Drift, at c: Int) {
+    private func shatter(_ b: Ball, on p: inout Drift, at c: Int, loose: Float = 0.5) {
         let reach = max(3, Int(b.radius * 1.5 / Drift.columnWidth))
         let columns = ((c - reach)...(c + reach)).filter { p.h.indices.contains($0) && p.exposed[$0] }
         func weight(_ i: Int) -> Float { let u = Float(i - c) / Float(reach + 1); return 1 - u * u }
         let sum = columns.reduce(0) { $0 + weight($1) }
-        for i in columns { p.h[i] += b.snow * 0.5 * weight(i) / sum }
+        for i in columns { p.h[i] += b.snow * (1 - loose) * weight(i) / sum }
         let surface = p.y - (columns.map { p.h[$0] }.max() ?? 0), n = max(3, min(14, Int(b.radius * 0.6)))
         for _ in 0..<n {
-            let share = b.snow * 0.5 / Float(n), size = max(3, min(9, Int((share * 1.2).squareRoot()))), way = Float.random(in: -1...1)
+            let share = b.snow * loose / Float(n), size = max(3, min(9, Int((share * 1.2).squareRoot()))), way = Float.random(in: -1...1)
             chunks.append(Chunk(x: b.x + way * b.radius - Float(size), y: surface - .random(in: 4...(6 + b.radius)), vx: b.vx * 0.4 + way * 150,
                                 vy: .random(in: -240 ... -60), spin: way * 6, h: dome(share, size)))
         }
     }
 
-    private func dome(_ snow: Float, _ n: Int) -> [Float] {
+    func dome(_ snow: Float, _ n: Int) -> [Float] {
         let h = (0..<n).map { c in let u = (Float(c) + 0.5) / Float(n) * 2 - 1; return 1 - u * u }
         return h.map { $0 * snow / h.reduce(0, +) }
     }
@@ -453,96 +454,8 @@ final class Snow {
             drifts[id]!.settle()
         }
         ground.settle()
-        for i in snowmen.indices { work(i, dt) }
+        stepSnowmen(dt)
         stepBalls(dt)
-    }
-
-    /// Depth of the snow on the ground.
-    func depth(at x: Float) -> Float {
-        ground.h[max(0, min(ground.h.count - 1, Int((x - ground.x) / Drift.columnWidth)))]
-    }
-
-    private func work(_ i: Int, _ dt: Float) {
-        var man = snowmen[i]
-        defer { snowmen[i] = man }
-        // Each has one half of the screen and clears it towards the nearest side.
-        let side: Float = i == 0 ? -1 : 1
-        let depth = ground.h.reduce(0, +) / Float(ground.h.count)
-        let pace = max(1, min(4.5, depth / 1.8))   // hurry when there is a lot of snow
-
-        if man.isPushing {
-            let heap = shovel(man)
-            man.x += side * 45 * pace * (1 - 0.5 * min(1, heap / Snowman.strength)) * dt
-            let isOutside = man.blade < -20 || man.blade > width + 20
-            if isOutside || snowToEdge(from: man.blade - side * 25, side) < 15 {
-                man.isPushing = false
-                man.wantsToPush = false
-                man.rest = depth > 5 ? 0 : .random(in: 3...6)
-                if isOutside { man.target = (side < 0 ? 0 : width) - side * .random(in: 60...200) }
-            }
-        } else if let target = man.target {
-            let way = target - man.x, stride = 55 * pace * dt
-            if abs(way) > stride {
-                man.facing = way > 0 ? 1 : -1
-                man.x += man.facing * stride
-            } else {
-                man.target = nil
-                man.isPushing = man.wantsToPush
-                if man.isPushing { man.facing = side }
-            }
-        } else {
-            man.rest -= dt
-            if man.rest <= 0, let spot = nextSpot(side, from: man.x) {
-                man.target = spot
-                man.wantsToPush = true
-            }
-        }
-    }
-
-    /// Moves the snow the blade has reached to the front of it. Returns how much lies there.
-    private func shovel(_ man: Snowman) -> Float {
-        let step = man.facing > 0 ? 1 : -1
-        let blade = Int(((man.blade - ground.x) / Drift.columnWidth).rounded(.down))
-        func isInside(_ c: Int) -> Bool { ground.h.indices.contains(c) }
-        var heap: Float = 0
-        for k in 1...60 where isInside(blade + k * step) { heap += ground.h[blade + k * step] }
-        var taken: Float = 0
-        for k in 0..<13 where isInside(blade - k * step) {
-            let part = min(ground.h[blade - k * step], max(0, Snowman.strength - heap - taken))
-            ground.h[blade - k * step] -= part
-            taken += part
-        }
-        heap += taken
-        // Pile it up in front, as wide as a heap of that size would be.
-        var c = blade + step, u: Float = 0
-        let tall = (heap / 1.6).squareRoot() + 1
-        while taken > 0, isInside(c), u < 1 {
-            let part = min(taken, max(0, tall * (1 - u * u) - ground.h[c]))
-            ground.h[c] += part
-            taken -= part
-            c += step; u += 1 / (2.4 * tall)
-        }
-        // Whatever goes past the end of the ground is off the screen and gone.
-        if taken > 0, isInside(c) { for k in 1...20 where isInside(blade + k * step) { ground.h[blade + k * step] += taken / 20 } }
-        return heap
-    }
-
-    private func snowToEdge(from x: Float, _ side: Float) -> Float {
-        let c = max(0, min(ground.h.count - 1, Int((x - ground.x) / Drift.columnWidth)))
-        return side < 0 ? ground.h[...c].reduce(0, +) : ground.h[c...].reduce(0, +)
-    }
-
-    /// Average depth where the shovel would go in.
-    func snowAhead(of x: Float, _ facing: Float) -> Float {
-        stride(from: Float(10), through: 70, by: 5).reduce(0) { $0 + depth(at: x + facing * $1) } / 13
-    }
-
-    /// The deepest snow in this half of the screen. `nil` if none is worth the walk.
-    private func nextSpot(_ side: Float, from x: Float) -> Float? {
-        let edge = side < 0 ? 0 : width
-        let spots = stride(from: Float(80), through: width / 2 + 30, by: 30).map { edge - side * $0 }
-        func score(_ spot: Float) -> Float { snowAhead(of: spot, side) - abs(spot - x) * 0.002 }
-        return spots.filter { snowAhead(of: $0, side) > 1.5 }.max { score($0) < score($1) }
     }
 
     private func fall(_ old: Chunk, _ dt: Float) {
@@ -550,7 +463,11 @@ final class Snow {
         b.vy = min(1000, b.vy + 900 * dt)
         b.x += b.vx * dt; b.y += b.vy * dt; b.angle += b.spin * dt
         for id in visible where land(&b, on: &drifts[id]!, from: old.y) { return }
-        if land(&b, on: &ground, from: old.y) { return }
+        let snow = b.h.reduce(0, +)
+        if land(&b, on: &ground, from: old.y) {
+            if snow > 90, b.vy > 450, let i = snowmen.firstIndex(where: { $0.x > b.x - 6 && $0.x < b.x + b.width + 6 }) { bury(i, under: snow) }
+            return
+        }
         if b.y > height + 60 { return }
         chunks.append(b)
     }
@@ -669,47 +586,6 @@ func selfTest() {
     precondition(s.balls.isEmpty && s.chunks.isEmpty, "the ball falls off and bursts")
     precondition(s.ground.h.reduce(0, +) > before + ball.snow * 0.8, "a burst ball is normal snow again")
 
-    for intensity in [Float(0.4), 1, 3] {
-        let s = Snow(width: 1700, height: 1100, top: 30)
-        s.intensity = intensity
-        func total() -> Float { s.ground.h.reduce(0, +) + s.chunks.reduce(0) { $0 + $1.h.reduce(0, +) } }
-        var pushes = 0, deliveries = 0, waiting = true
-        let start = s.snowmen.map(\.x)
-        for _ in 0..<(300 * 30) {
-            let before = s.snowmen
-            s.step(1 / 30)
-            for (man, old) in zip(s.snowmen, before) {
-                if man.isPushing, !old.isPushing {
-                    pushes += 1
-                    precondition(s.snowAhead(of: man.x, man.facing) > 0.8, "snowmen only push where there is snow")
-                }
-                if old.isPushing, !man.isPushing, man.target != nil { deliveries += 1 }
-            }
-            waiting = waiting && s.ground.h.max()! < 1.5
-            if waiting { precondition(s.snowmen.map(\.x) == start, "snowmen wait while the ground is bare") }
-        }
-        precondition(pushes > 3 && deliveries > 3, "snowmen push snow over the side")
-        var mean: Float = 0, bare = 0
-        for _ in 0..<1800 {
-            s.step(1 / 30)
-            mean += total() / Float(s.ground.h.count) / 1800
-            if s.ground.h.filter({ $0 < 0.4 }).count > 45 { bare += 1 }
-        }
-        if CommandLine.arguments.contains("-v") { print("intensity", intensity, "layer", mean, "bare spots", Float(bare) / 1800, "pushes", pushes, "deliveries", deliveries) }
-        precondition(mean > 1 && mean < 12, "snowmen keep a thin layer")
-        precondition(bare > 900, "there are bare spots where they work")
-        precondition(s.snowmen.allSatisfy { $0.x > 0 && $0.x < 1700 }, "snowmen stay on screen")
-
-        // Without new snow: nothing vanishes on the way, it only leaves at the sides.
-        s.intensity = 0
-        for _ in 0..<600 where !(s.flakes.isEmpty && s.chunks.isEmpty) { s.step(1 / 30) }
-        for _ in 0..<(300 * 30) {
-            let before = total()
-            s.step(1 / 30)
-            let nearSide = s.snowmen.contains { $0.isPushing && ($0.blade < 120 || $0.blade > 1580) } || s.ground.h[2] + s.ground.h[s.ground.h.count - 3] > 0.01
-            if !nearSide, s.flakes.isEmpty { precondition(abs(total() - before) < 0.5, "pushed snow is moved, not deleted") }
-        }
-        precondition(s.snowmen.allSatisfy { !$0.isPushing && $0.target == nil }, "snowmen take a break once everything is clear")
-    }
+    testSnowmen()
     print("Self-test passed")
 }

@@ -68,7 +68,8 @@ final class Stage: NSObject, MTKViewDelegate {
     let panel: NSPanel
     let snow: Snow
     private let screenRect: CGRect
-    private let snowmen = [SnowmanLayer(topHat: true), SnowmanLayer(topHat: false)]
+    private let figures = NSView()
+    private var layers: [Int: SnowmanLayer] = [:]
     private let queue: MTLCommandQueue
     private let flakePipeline, driftPipeline, ballPipeline: MTLRenderPipelineState
     private var lastFrame = CACurrentMediaTime(), lastPoll = 0.0, movingUntil = 0.0, fastUntil = 0.0
@@ -112,9 +113,8 @@ final class Stage: NSObject, MTKViewDelegate {
         let content = NSView(frame: view.frame)
         content.wantsLayer = true
         content.addSubview(view)
-        let figures = NSView(frame: view.frame)
+        figures.frame = view.frame
         figures.wantsLayer = true
-        snowmen.forEach { figures.layer!.addSublayer($0) }
         content.addSubview(figures)
         panel.contentView = content
         panel.setFrame(screen.frame, display: true)
@@ -156,7 +156,12 @@ final class Stage: NSObject, MTKViewDelegate {
         snow.step(dt)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(snow.depth(at: man.x)) - 1, dt: dt) }
+        for man in snow.snowmen {
+            let layer = layers[man.id] ?? SnowmanLayer(style: man.style, in: figures.layer!)
+            layers[man.id] = layer
+            layer.show(man)
+        }
+        for id in layers.keys where !snow.snowmen.contains(where: { $0.id == id }) { layers.removeValue(forKey: id)!.remove() }
         CATransaction.commit()
         lastFrame = now
 

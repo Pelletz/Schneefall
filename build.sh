@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 app="$tmp/Snowfall.app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
-swiftc -O main.swift Snow.swift SnowmanLayer.swift -o "$app/Contents/MacOS/Snowfall"
+swiftc -O *.swift -o "$app/Contents/MacOS/Snowfall"
 codesign --force --sign - "$app"
 "$app/Contents/MacOS/Snowfall" --test "$@"
 rm -rf Snowfall.app
