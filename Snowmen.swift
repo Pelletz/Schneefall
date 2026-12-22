@@ -14,6 +14,8 @@ enum Pose: CaseIterable {
     case lift, throwBall, dodge, splat, dizzy, buried, digOut, shakeOff, angry, shakeFist, laugh, boo, scared, cry, hug, highFive
     // up to the windows and down again
     case ladder, rope, plungers, jetpack, balloon, pullUp, inCannon, shot, bounce, beckon, notice, dive, headfirst, umbrella, panic, flat, cheer
+    // together
+    case hold, shake
 
     static let pastimes: [Pose] = [.look, .wave, .hop, .catchFlake, .juggle, .dance, .sleep, .cocoa, .snowAngel, .sneeze, .guitar, .yawn, .hatTrick]
     static let framesPerSecond: Float = 8
@@ -43,6 +45,8 @@ enum Step {
     /// Rolls a ball of this much snow, lifts it and throws it at someone.
     case grab(Float), lift, throwBall(at: Int)
     case approach(Int, Pose), scare(Int), meet(Int, Pose)
+    /// Digs someone out, pushes along with him, steadies his ladder or shakes him off it.
+    case rescue(Int), assist(Int), holdLadder(Int), shakeLadder(Int)
     case climb(UInt32, side: Float, Climb)
     /// Once across the whole window, from one side to the other.
     case clearWindow(UInt32, side: Float, with: Method)
@@ -82,10 +86,38 @@ struct Snowman {
     var feud = 0
     var prop: Prop?
     var isGone = false
+    /// Snow that just fell on his head.
+    var snowedOn: Float = 0
+    /// How fast he is moving sideways.
+    var speed: Float = 0
+    /// The heap in front of his shovel.
+    var heap: Float = 0
+    /// Until then nobody bothers him again.
+    var calm: Float = 0
+    /// Someone already looks after his ladder.
+    var isTended = false
 
     /// What he climbs on.
     struct Prop: Equatable { var climb: Climb; var x, bottom, top: Float; var facing: Float = 1 }
 
+    var isIdle: Bool {
+        guard id < 2, isAvailable, calm <= 0, case .act(let pose, _)? = script.first else { return false }
+        return pose == .breathe || Pose.pastimes.contains(pose)
+    }
+    /// Drops his work when someone needs him.
+    var canHelp: Bool {
+        guard id < 2, place == Snow.groundID, ball == nil, sunk == 0, feud == 0 else { return false }
+        switch script.first {
+        case .clear: return true
+        case .walk(_, let pose): return pose == .walk
+        default: return isIdle
+        }
+    }
+    /// On a ladder or rope someone at the bottom can reach.
+    var isOnLadder: Bool {
+        guard case .climb? = script.first, place == nil, let prop else { return false }
+        return prop.climb == .ladder || prop.climb == .rope
+    }
     var isClearing: Bool { if case .clear? = script.first { true } else { false } }
     /// Free to be teased or asked for help.
     var isAvailable: Bool { place == Snow.groundID && ball == nil && load == 0 && sunk == 0 && feud == 0 }
@@ -155,7 +187,12 @@ extension Snow {
 
     func stepSnowmen(_ dt: Float) {
         callClimber(dt)
-        for i in snowmen.indices { work(i, dt) }
+        for i in snowmen.indices {
+            let before = snowmen[i].x
+            work(i, dt)
+            snowmen[i].speed += ((snowmen[i].x - before) / dt - snowmen[i].speed) * 0.3
+        }
+        affect(dt)
         for man in snowmen where man.isGone { drop(man) }
         snowmen.removeAll { $0.isGone }
     }
@@ -170,8 +207,8 @@ extension Snow {
         drop(snowmen[i])
         snowmen[i].ball = nil; snowmen[i].load = 0; snowmen[i].phase = 0
         snowmen[i].stepTime = 0
-        // Someone on a window goes on afterwards.
-        snowmen[i].script = snowmen[i].place == Self.groundID ? script : script + snowmen[i].script
+        // A climber goes on afterwards.
+        snowmen[i].script = snowmen[i].place == Self.groundID && snowmen[i].id < 2 ? script : script + snowmen[i].script
     }
 
     private func index(_ id: Int) -> Int? { snowmen.firstIndex { $0.id == id } }
@@ -217,7 +254,67 @@ extension Snow {
     private func startFalling(_ man: inout Snowman) {
         if let k = balls.firstIndex(where: { $0.id == man.ball }) { balls[k].isHeld = false; balls[k].on = nil }
         man.ball = nil; man.place = nil; man.windowX = nil; man.prop = nil; man.vx = 0; man.vy = 0; man.stepTime = 0
-        man.script = [.fall(.panic), .act(.flat, 2), .act(.dizzy, 1.5), .act(.shakeFist, 1.5), .leave]
+        man.script = [.fall(.panic), .act(.shakeFist, 1.5), .leave]
+    }
+
+    // MARK: What one does to the others
+
+    private func affect(_ dt: Float) {
+        for i in snowmen.indices {
+            snowmen[i].calm -= dt
+            snowmen[i].snowedOn = max(0, snowmen[i].snowedOn - 100 * dt)
+            if snowmen[i].pose == .slip, snowmen[i].place == Self.groundID {
+                snowmen[i].x = max(20, min(width - 20, snowmen[i].x + snowmen[i].vx * dt))
+                snowmen[i].vx *= max(0, 1 - 2 * dt)
+            }
+        }
+        for i in snowmen.indices {
+            let man = snowmen[i]
+            for j in snowmen.indices where j != i && snowmen[j].place == man.place && man.place != nil && snowmen[j].prop == nil {
+                let ahead = (snowmen[j].x - man.x) * man.facing
+                // The leaf blower blows others away too.
+                if man.pose == .blow, ahead > 10, ahead < 130, snowmen[j].pose != .blow, snowmen[j].id < 2 {
+                    snowmen[j].x = max(20, min(width - 20, snowmen[j].x + man.facing * 110 * (1 - ahead / 150) * dt))
+                }
+                // Whoever is in a rush bowls over whoever is in the way.
+                if [.bellySlide, .hurry, .snowblower].contains(man.pose), man.place == Self.groundID, ahead > 0, ahead < 30, canTumble(snowmen[j]) {
+                    interrupt(j, [.act(.slip, 1.1), .act(.dizzy, 1), .act(.shakeFist, 1.2)])
+                    snowmen[j].vx = man.facing * 190; snowmen[j].calm = 8
+                }
+            }
+            func nearest(_ reach: Float, _ isFree: (Snowman) -> Bool = { $0.canHelp }) -> Int? {
+                snowmen.indices.filter { $0 != i && isFree(snowmen[$0]) && abs(snowmen[$0].x - man.x) < reach }.min { abs(snowmen[$0].x - man.x) < abs(snowmen[$1].x - man.x) }
+            }
+            if man.pose == .buried, man.poseTime > 0.4, !snowmen.contains(where: { if case .rescue(man.id)? = $0.script.last { true } else { false } }) {
+                if let j = nearest(1200) { interrupt(j, [.act(.notice, 0.5), .rescue(man.id)]) }
+            } else if man.id < 2, man.isClearing, man.pose == .push || man.pose == .sweep, man.place == Self.groundID, man.heap > 260, hands(man) == 0 {
+                if let j = nearest(700, { $0.isIdle }), !snowmen[j].script.contains(where: { if case .assist = $0 { true } else { false } }) {
+                    interrupt(j, [.act(.notice, 0.4), .assist(man.id), .act(.cheer, 1.5)])
+                }
+            } else if man.isOnLadder, !man.isTended, man.y > 30, man.prop!.top - man.y > 120, let j = nearest(900) {
+                snowmen[i].isTended = true
+                interrupt(j, Float.random(in: 0...1) < 0.3 ? [.shakeLadder(man.id), .act(.laugh, 2)] : [.act(.notice, 0.4), .holdLadder(man.id), .act(.cheer, 1.5)])
+            }
+        }
+    }
+
+    private func canTumble(_ man: Snowman) -> Bool {
+        guard man.calm <= 0, man.sunk == 0, man.pose != .hurry, let step = man.script.first else { return false }
+        if man.id < 2 { return true }
+        switch step { case .walk, .leave: return true; default: return false }
+    }
+
+    /// How many push along with him.
+    private func hands(_ man: Snowman) -> Float {
+        Float(snowmen.filter { if case .assist(man.id)? = $0.script.first { $0.pose == .hold } else { false } }.count)
+    }
+
+    /// Down from the ladder. Once he has got over it, he tries again.
+    private func shakeOff(_ i: Int, _ culprit: Int) {
+        guard case .climb(let id, let side, _)? = snowmen[i].script.first, let p = drifts[id] else { return }
+        let rest = snowmen[i].script
+        startFalling(&snowmen[i])
+        snowmen[i].script = [.fall(.panic)] + attack(snowmen[i], culprit, 350) + [.walk(sideX(p, side)), .face(-side)] + rest
     }
 
     // MARK: Ideas
@@ -313,15 +410,17 @@ extension Snow {
             man.facing = goal.x > man.x ? 1 : -1
             set(&man, .throwBall)
             guard t > 0.25 else { return false }
-            let time = 0.5 + abs(goal.x - man.x) / 800, drop = height - goal.y - 14 - balls[k].y
+            let time = 0.4 + abs(goal.x - man.x) / 1000 + max(0, goal.y - man.y) / 550, drop = height - goal.y - 14 - balls[k].y
+            // Most of the time the other one sees it coming, too late. Now and then he ducks.
+            var aim = goal.x
+            if goal.canHelp || goal.place != Self.groundID {
+                let isDodging = goal.isAvailable && Float.random(in: 0...1) < 0.15
+                interrupt(j, [.face(-man.facing)] + (isDodging ? [.act(.notice, max(0.1, time - 0.35)), .act(.dodge, 0.9), .act(.laugh, 2)] : [.act(.notice, time + 0.3)]))
+            } else { aim += goal.speed * time }   // he is busy, so aim ahead of him
             balls[k].isHeld = false; balls[k].on = nil; balls[k].thrower = man.id
-            balls[k].vx = (goal.x - balls[k].x) / time
+            balls[k].vx = (max(10, min(width - 10, aim)) - balls[k].x) / time
             balls[k].vy = drop / time - 450 * time
             man.ball = nil
-            // Now and then the other one sees it coming.
-            if snowmen[j].isAvailable, Float.random(in: 0...1) < 0.2 {
-                interrupt(j, [.face(-man.facing), .act(.notice, max(0.1, time - 0.35)), .act(.dodge, 0.9), .act(.laugh, 2)])
-            }
             return true
 
         case .approach(let id, let pose):
@@ -351,6 +450,54 @@ extension Snow {
             snowmen[j].feud = 0; man.feud = 0
             return false
 
+        case .rescue(let id):
+            guard let j = index(id), snowmen[j].pose == .buried, t < 14 else { return true }
+            let side: Float = man.x < snowmen[j].x ? -1 : 1
+            if man.phase == 0 {
+                set(&man, .hurry)
+                if walk(&man, to: snowmen[j].x + side * 42, 230 * dt) { man.phase = 1; man.facing = -side }
+                return false
+            }
+            set(&man, .toss)
+            snowmen[j].sunk -= 26 * dt
+            if Int(t * 2) != Int((t - dt) * 2) {
+                fling(take(&ground, snowmen[j].x - 25, snowmen[j].x + 25, most: 60), x: man.x + side * 20, y: man.y + 40, vx: side * 200, vy: 260)
+            }
+            guard snowmen[j].sunk < 4 else { return false }
+            let rest = Array(snowmen[j].script.dropFirst(3))   // buried, dig out, shake off
+            snowmen[j].script = []
+            interrupt(j, [.act(.shakeOff, 0.7), .face(side), .act(.highFive, 1.6)] + rest)
+            man.script = [.act(.cheer, 0.7), .act(.highFive, 1.6)]
+            man.stepTime = 0; man.phase = 0
+            return false
+
+        case .assist(let id):
+            guard let j = index(id), snowmen[j].isClearing, t < 20 else { return true }
+            let goal = snowmen[j].x - snowmen[j].facing * 32
+            if man.phase == 0 {
+                set(&man, .hurry)
+                if walk(&man, to: goal, 190 * dt) { man.phase = 1 }
+            } else {
+                set(&man, .hold)
+                man.facing = snowmen[j].facing; man.x = goal
+            }
+            return false
+
+        case .holdLadder(let id), .shakeLadder(let id):
+            guard let j = index(id), snowmen[j].isOnLadder, let prop = snowmen[j].prop, t < 20 else { return true }
+            let side: Float = man.x < prop.x ? -1 : 1
+            if man.phase == 0 {
+                set(&man, .hurry)
+                if walk(&man, to: prop.x + side * 26, 190 * dt) { man.phase = 1; man.stepTime = 0; man.facing = -side }
+                return false
+            }
+            guard case .shakeLadder = step else { set(&man, .hold); return false }
+            set(&man, .shake)
+            snowmen[j].prop!.x += 4 * sinf(t * 38)
+            guard t > 1.4 else { return false }
+            shakeOff(j, man.id)
+            return true
+
         case .climb(let id, let side, let climb):
             guard let p = visible.contains(id) ? drifts[id] : nil, abs(p.vx) < 900 else { startFalling(&man); return false }
             let top = height - p.y, foot = depth(at: man.x)
@@ -374,7 +521,9 @@ extension Snow {
             set(&man, pose)
             guard t > 0.6 else { return false }
             let speed: Float = climb == .jetpack ? 170 : pose == .plungers ? 60 : 80
-            man.y += max(speed, top / 9) * dt
+            // Goes faster when someone holds the ladder.
+            let isHeld = snowmen.contains { if case .holdLadder(man.id)? = $0.script.first { $0.pose == .hold } else { false } }
+            man.y += max(speed, top / 9) * (isHeld ? 1.7 : 1) * dt
             if man.y >= top - 26 { set(&man, .pullUp) }
             return false
 
@@ -486,6 +635,7 @@ extension Snow {
             if isCannon { set(&man, .inCannon) } else { man.y = foot + 22; man.vy = speed(40); man.place = nil; set(&man, .bounce) }
         }
         if isCannon, man.phase == 0 {
+            set(&man, .inCannon)
             guard man.stepTime > 2.2 else { return false }
             let loose = take(&ground, man.x - 40, man.x + 40, most: 160)
             for k in 0..<8 { fling(loose / 8, x: man.x + Float(k - 4) * 8, y: foot + 8, vx: Float(k * 2 - 7) * 35, vy: .random(in: 100...260)) }
@@ -541,9 +691,11 @@ extension Snow {
             let (pose, reach, strength, speed): (Pose, Float, Float, Float) =
                 method == .push ? (.push, 31, 1000, 45) : method == .sweep ? (.sweep, 30, 650, 60) : (.bellySlide, 34, 800, 95)
             set(&man, pose)
-            let (heap, spilled) = shovel(&p, blade: man.x + side * reach, side, strength: isGround ? strength : .infinity)
+            let help = hands(man)   // two push more, and faster
+            let (heap, spilled) = shovel(&p, blade: man.x + side * reach, side, strength: isGround ? strength * (1 + help) : .infinity)
+            man.heap = heap
             fallsOff(spilled)
-            man.x += side * speed * hurry * (1 - 0.5 * min(1, heap / strength)) * dt
+            man.x += side * speed * hurry * (1 - 0.5 * min(1, heap / strength)) * (1 + 0.7 * help) * dt
             isDone = isDone || past(reach)
 
         case .blow:
@@ -579,12 +731,17 @@ extension Snow {
             let isToss = method == .toss, beat: Float = (isToss ? 1 : 0.5) / max(1, hurry * 0.6)
             set(&man, isToss ? .toss : .kick)
             let u = (t / beat).truncatingRemainder(dividingBy: 1)
-            if u < 0.35 { man.load += take(&p, man.x + side * 8, man.x + side * 44, most: max(0, (isToss ? isGround ? 190 : 900 : 80) - man.load) * min(1, 12 * dt)) }
+            if u < 0.35 { man.load += take(&p, man.x + side * 8, man.x + side * 44, most: max(0, (isToss ? isGround ? 190 : 900 : 220) - man.load) * min(1, 12 * dt)) }
             else if man.load > 0, u > 0.5 {
-                fling(man.load, x: man.x + side * 26, y: man.y + (isToss ? 45 : 10), vx: side * .random(in: 260...380), vy: isToss ? 330 : 210)
+                // Over the heap in front of him, not against it.
+                let wall = stride(from: Float(20), through: 110, by: 10).map { depth(at: man.x + side * $0, on: p) }.max()!
+                fling(man.load, x: man.x + side * 26, y: man.y + (isToss ? 45 : 10 + wall), vx: side * .random(in: 260...380), vy: isToss ? 330 : 210)
                 man.load = 0
             }
-            if u > 0.7 { man.x += side * (isToss ? 26 : 20) / (0.3 * beat) * dt }
+            // Kicks again until the way is clear.
+            let foot = column(p, man.x + side * 20)
+            let isBlocked = !isToss && isGround && p.h.indices.contains(foot) && p.h[foot] > 2
+            if u > 0.7, !isBlocked { man.x += side * (isToss ? 26 : 20) / (0.3 * beat) * dt }
             isDone = isDone || past(20)
 
         case .spin:
@@ -657,7 +814,8 @@ extension Snow {
         if balls[k].snow < 60 {   // not enough snow for a ball
             fling(balls[k].snow, x: balls[k].x, y: man.y + 8, vx: 0, vy: 30)
             balls.remove(at: k); man.ball = nil
-            man.script = [.act(.look, 2)]; man.stepTime = 0; man.feud = 0
+            man.script = [.act(.look, 2)] + man.script.dropFirst(4)   // grab, lift, throw, laugh
+            man.stepTime = 0; man.feud = 0
             return false
         }
         return true
@@ -669,6 +827,10 @@ extension Snow {
     func hit(_ i: Int, by ball: Ball) {
         let r = ball.radius
         var steps: [Step]
+        if r > 20, snowmen[i].place != Self.groundID {   // knocked off the window
+            startFalling(&snowmen[i])
+            return
+        }
         if r < 13 { steps = [.act(.splat, 1), .act(.shakeOff, 0.7)] }
         else if r < 20 { steps = [.act(.splat, 0.4), .act(.dizzy, 2.2), .act(.shakeOff, 0.7)] }
         else {
@@ -693,10 +855,23 @@ extension Snow {
         interrupt(i, steps)
     }
 
-    /// Snow fell on someone's head.
+    /// Snow fell on someone's head. A lot of it buries him, and he knows who did it.
     func bury(_ i: Int, under snow: Float) {
-        guard snowmen[i].place == Self.groundID, snowmen[i].isAvailable, ![.splat, .shakeOff, .shakeFist].contains(snowmen[i].pose) else { return }
-        interrupt(i, [.act(.splat, 0.9), .act(.shakeOff, 0.7), .act(.shakeFist, 1.4)])
+        let man = snowmen[i]
+        guard man.place != nil, man.sunk == 0, man.prop == nil else { return }
+        snowmen[i].snowedOn += snow
+        if man.place == Self.groundID, snowmen[i].snowedOn > 260, man.calm <= 0 {
+            var steps: [Step] = [.act(.buried, 9), .act(.digOut, 1), .act(.shakeOff, 0.8), .act(.angry, 1.4)]
+            let above = snowmen.filter { $0.place != nil && $0.place != Self.groundID && abs($0.x - man.x) < 350 }
+            if man.id < 2, let culprit = above.min(by: { abs($0.x - man.x) < abs($1.x - man.x) }), Float.random(in: 0...1) < 0.6 {
+                steps += attack(man, culprit.id, Bool.random() ? 400 : 1000)
+            }
+            snowmen[i].sunk = min(44, 20 + snowmen[i].snowedOn / 20); snowmen[i].snowedOn = 0; snowmen[i].calm = 25
+            interrupt(i, steps)
+            set(&snowmen[i], .buried)
+        } else if man.isAvailable || man.place != Self.groundID, ![.splat, .shakeOff, .shakeFist].contains(man.pose), snow > 90 {
+            interrupt(i, [.act(.splat, 0.9), .act(.shakeOff, 0.7), .act(.shakeFist, 1.4)])
+        }
     }
 
     // MARK: The climber
@@ -754,15 +929,25 @@ extension Snow {
     /// Soft or not, depending on how much snow is there.
     private func land(_ man: inout Snowman) {
         let snow = snowAhead(of: man.x - 40, 1)
-        man.y = depth(at: man.x); man.place = Self.groundID; man.stepTime = 0
+        man.y = depth(at: man.x); man.place = Self.groundID; man.stepTime = 0; man.phase = 0
+        let rest = man.script.count > 1 ? Array(man.script.dropFirst()) : [.leave]
+        // Whoever stands below is a soft landing, and flat afterwards. The rest find it funny.
+        for j in snowmen.indices where snowmen[j].id != man.id && snowmen[j].place == Self.groundID && snowmen[j].sunk == 0 && snowmen[j].prop == nil {
+            let way = snowmen[j].x - man.x
+            if abs(way) < 34, snowmen[j].calm <= 0 {
+                interrupt(j, [.act(.flat, 1.6), .act(.dizzy, 1.2), .act(.angry, 1)]); snowmen[j].calm = 8
+            } else if abs(way) < 450, snow <= 6, snowmen[j].isIdle {
+                interrupt(j, [.face(way > 0 ? -1 : 1), .act(.laugh, 2.2)])
+            }
+        }
         let loose = take(&ground, man.x - 24, man.x + 24, most: 220)
         for k in 0..<8 { fling(loose / 8, x: man.x + Float(k - 4) * 6, y: man.y + 6, vx: Float(k * 2 - 7) * 28, vy: .random(in: 120...300)) }
         if snow > 6 {
             man.sunk = 30
             set(&man, .headfirst)
-            man.script = [.act(.headfirst, 2.2), .act(.digOut, 1), .act(.shakeOff, 0.8), .act(.cheer, 1.5), .leave]
+            man.script = [.act(.headfirst, 2.2), .act(.digOut, 1), .act(.shakeOff, 0.8), .act(.cheer, 1.5)] + rest
         } else {
-            man.script = [.act(.flat, 2), .act(.dizzy, 1.5), .leave]
+            man.script = [.act(.flat, 2), .act(.dizzy, 1.5)] + rest
         }
     }
 }
@@ -916,6 +1101,103 @@ func testSnowmen() {
         precondition(highest + Snowman.height < 1130, "nobody flies out of the screen")
     } }
 
+    // What one does reaches the others. `seen` holds every pose of everyone.
+    do {
+        // Balls hit, even when the other one is busy and on the move.
+        var hits = 0
+        for _ in 0..<20 {
+            let s = quiet()
+            fill(&s.ground, 5)
+            for _ in 0..<90 { s.step(tick) }
+            s.interrupt(0, s.attack(s.snowmen[0], 1, 400))
+            var time: Float = 0
+            while time < 16, ![.splat, .buried].contains(s.snowmen[1].pose) { s.step(tick); time += tick }
+            hits += time < 16 ? 1 : 0
+        }
+        if isVerbose { print("balls that hit: \(hits) of 20") }
+        precondition(hits > 9, "balls hit")
+
+        func run(_ s: Snow, _ windows: [Window], _ seconds: Float, until isDone: () -> Bool = { false }) -> (time: Float, seen: [Int: Set<Pose>]) {
+            var time: Float = 0, seen: [Int: Set<Pose>] = [:]
+            while time < seconds, !isDone() {
+                _ = s.update(windows: windows, dt: tick, exists: { _ in true }); s.step(tick); time += tick
+                for man in s.snowmen { seen[man.id, default: []].insert(man.pose) }
+            }
+            return (time, seen)
+        }
+        func report(_ text: String) { if isVerbose { print(text) } }
+
+        var s = quiet()
+        fill(&s.ground, 3)
+        _ = run(s, [], 0.2)
+        s.bury(0, under: 500)
+        precondition(s.snowmen[0].pose == .buried, "a lot of snow buries him")
+        let rescue = run(s, [], 12) { s.snowmen[0].sunk == 0 }
+        report("rescued after \(rescue.time) s")
+        precondition(rescue.seen[1]!.contains(.toss) && rescue.time < 8.5, "the other one digs him out")
+
+        // Pushing a big heap goes faster with two.
+        var times: [Float] = []
+        for isAlone in [true, false] {
+            s = quiet()
+            if isAlone { s.snowmen.removeLast() } else { s.snowmen[1].x = 1000; s.snowmen[1].script = [.act(.breathe, 60)] }
+            fill(&s.ground, 5)
+            s.snowmen[0].x = 900; s.snowmen[0].script = [.face(-1), .clear(.push), .act(.sleep, 99)]
+            let push = run(s, [], 40) { s.snowmen[0].pose == .sleep }
+            times.append(push.time)
+            precondition(isAlone || push.seen[1]!.contains(.hold), "the other one pushes along")
+        }
+        report("pushing alone \(times[0]) s, together \(times[1]) s")
+        precondition(times[1] < times[0] * 0.85, "two are faster")
+
+        // The ladder: held it is faster, shaken he falls, takes revenge and tries again.
+        times = []
+        for help in 0..<3 {
+            s = quiet()
+            _ = run(s, [window], tick)
+            fill(&s.drifts[7]!, 9); fill(&s.ground, 4)
+            s.sendClimber(to: 7, side: -1, .ladder)
+            s.snowmen[2].isTended = true
+            s.snowmen[0].x = 400; s.snowmen[0].script = [.act(.sleep, 99)]; s.snowmen[1].script = [.act(.sleep, 99)]
+            _ = run(s, [window], 60) { s.snowmen[2].y > 60 }
+            if help > 0 { s.interrupt(0, [help == 1 ? .holdLadder(2) : .shakeLadder(2), .act(.sleep, 99)]) }
+            let climb = run(s, [window], 90) { s.snowmen[2].place == 7 }
+            times.append(climb.time)
+            precondition(s.snowmen[2].place == 7, "he gets up in the end")
+            precondition(help < 2 || climb.seen[2]!.isSuperset(of: [.panic, .throwBall]) && climb.seen[0]!.contains(.flat), "he falls on the culprit and gets even")
+        }
+        report("ladder alone \(times[0]) s, held \(times[1]) s, shaken \(times[2]) s")
+        precondition(times[1] < times[0] * 0.85 && times[2] > times[0], "holding helps, shaking does not")
+
+        // Bowled over by the belly slider, blown away by the leaf blower.
+        for method in [Method.bellySlide, .blow] {
+            s = quiet()
+            fill(&s.ground, 3)
+            s.snowmen[0].x = 800; s.snowmen[0].script = [.face(-1), .clear(method)]
+            s.snowmen[1].x = 730; s.snowmen[1].script = [.act(.sleep, 99)]
+            let seen = run(s, [], 3).seen[1]!
+            report("\(method) moves the other by \(730 - s.snowmen[1].x)")
+            precondition(s.snowmen[1].x < 700 && seen.contains(.slip) == (method == .bellySlide), "\(method) moves the other one")
+        }
+
+        // A big ball from below knocks him off the window, a small one does not.
+        for snow in [Float(400), 1100] {
+            var hits = 0
+            for _ in 0..<6 {
+                s = quiet()
+                _ = run(s, [window], tick)
+                fill(&s.ground, 8)
+                s.sendClimber(to: 7, side: -1, .jetpack)
+                s.snowmen[2].x = 600; s.snowmen[2].place = 7; s.snowmen[2].script = [.act(.sleep, 99)]
+                s.snowmen[0].script = s.attack(s.snowmen[0], 2, snow); s.snowmen[1].script = [.act(.sleep, 99)]
+                let seen = run(s, [window], 20) { [.splat, .panic].contains(s.snowmen[2].pose) }.seen[2]!
+                if seen.contains(snow > 1000 ? .panic : .splat) { hits += 1 }
+            }
+            report("ball of \(snow) up to the window: \(hits) of 6")
+            precondition(hits > 2, "the ball reaches him")
+        }
+    }
+
     // Many full windows at once: everyone gets a climber of their own.
     let many = quiet()
     var windows: [Window] = []
@@ -929,7 +1211,7 @@ func testSnowmen() {
         crowd = max(crowd, many.snowmen.count - 2)
         let called = many.snowmen.compactMap(\.window)
         precondition(Set(called).count == called.count, "one climber per window")
-    } while many.snowmen.count > 2 && crowdTime < 300
+    } while (many.snowmen.count > 2 || windows.contains { w in many.drifts[w.id]!.h.reduce(0, +) > 7 * Float(many.drifts[w.id]!.h.count) }) && crowdTime < 300
     var most: Float = 0
     for w in windows { let h = many.drifts[w.id]!.h; most = max(most, h.reduce(0, +) / Float(h.count)) }
     if isVerbose { print("six windows: \(crowd) climbers at once, \(many.climberCount) in all, \(Int(crowdTime)) s, fullest window \(most)") }

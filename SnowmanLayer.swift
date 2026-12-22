@@ -337,6 +337,10 @@ final class SnowmanLayer: CALayer {
             look.x = odd ? 2 : -2; look.headX = odd ? -1 : 1; look.eyes = "closed"; look.mouth = "none"
             look.left = (9, 33); look.right = (31, 33); look.flutter = odd ? 3 : 0
             for k in 0..<6 { over(["W"], 20 + (k % 2 == 0 ? -1 : 1) * (10 + (f + k) % 4 * 2), 20 + k * 3) }
+        case .hold:
+            look.x = odd ? 1 : 0; look.headX = 2; look.eyes = "effort"; look.left = (33, 33); look.right = (34, 27); look.flutter = odd ? 1 : 0
+        case .shake:
+            look.x = [-3, 1, 4, 1][f]; look.headX = 1; look.eyes = "happy"; look.mouth = "open"; look.left = (34 - look.x, 32); look.right = (34 - look.x, 25); look.flutter = odd ? 3 : 1
         case .angry:
             look.eyes = "angry"; look.mouth = "teeth"; look.isRed = true; look.y = f == 0 ? -2 : 0; look.headX = odd ? 1 : 0
             look.left = (12, 36); look.right = (28, 36)
