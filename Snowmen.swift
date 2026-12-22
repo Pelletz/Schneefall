@@ -106,7 +106,7 @@ struct Snowman {
     }
     /// Drops his work when someone needs him.
     var canHelp: Bool {
-        guard id < 2, place == Snow.groundID, ball == nil, sunk == 0, feud == 0 else { return false }
+        guard id < 2, place == Snow.groundID, sunk == 0, feud == 0 else { return false }
         switch script.first {
         case .clear: return true
         case .walk(_, let pose): return pose == .walk
