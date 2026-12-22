@@ -12,7 +12,25 @@ struct Chunk {
     var angle: Float = 0
     var spin: Float = 0
     var h: [Float]
+    let seed = Float.random(in: 0...500)
+    /// Thrown by a snowman: flies off the screen instead of landing.
+    var isThrown = false
     var width: Float { Float(h.count) * Drift.columnWidth }
+}
+
+/// Clears the ground, one shovel after the other.
+struct Snowman {
+    static let throwPhase: Float = 0.62
+    var x: Float
+    /// 1 to the right, -1 to the left.
+    var facing: Float = 1
+    /// Where the next stretch starts.
+    var target: Float
+    var shovelsLeft = 0
+    /// Position in the current shovelling move, 0 to 1.
+    var phase: Float = 0
+    var load: Float = 0
+    var isWalking: Bool { shovelsLeft == 0 }
 }
 
 struct Window {
@@ -28,7 +46,16 @@ struct Drift {
     var limit: [Float]
     /// Columns no other window covers.
     var exposed: [Bool]
+    /// Velocity of the window.
     var vx: Float = 0, vy: Float = 0
+    /// Velocity of the snow itself. Friction pulls it towards the window's, inertia keeps it back.
+    var snowVx: Float = 0
+    var slip: Float { snowVx - vx }
+    /// How far the snow has slid along the edge, so its texture slides with it.
+    var travel: Float = 0
+    /// Snow that slid past the ends and hangs in the air until it breaks off.
+    var lips = (left: [Float](repeating: 0, count: Self.lip), right: [Float](repeating: 0, count: Self.lip))
+    static let lip = 24
     /// Time until shaking can break off the next piece.
     var cooldown: Float = 0
     /// Snow the mouse pushed past the left or right end.
@@ -64,6 +91,29 @@ struct Drift {
         }
     }
 
+    /// Moves the snow against the window's motion. Thin layers stick, deep ones slide.
+    mutating func slide(_ dt: Float) {
+        let grip = 2600 * dt
+        snowVx = abs(slip) <= grip ? vx : snowVx - (slip > 0 ? grip : -grip)
+        guard abs(slip) > 1 else { return }
+        travel += slip * dt
+        var all = lips.left + h + lips.right
+        let way = slip * dt / Self.columnWidth, steps = Int(abs(way) / 0.9) + 1, part = abs(way) / Float(steps)
+        for _ in 0..<steps {
+            var carry: Float = 0
+            for k in all.indices {
+                let i = way > 0 ? k : all.count - 1 - k
+                let out = all[i] * min(1, all[i] / 5) * part
+                all[i] += carry - out
+                carry = out
+            }
+            // Past the lip there is no more room, so it gets thicker as a whole.
+            for k in 0..<Self.lip { all[way > 0 ? all.count - 1 - k : k] += carry / Float(Self.lip) }
+        }
+        lips = (Array(all[..<Self.lip]), Array(all[(all.count - Self.lip)...]))
+        h = Array(all[Self.lip..<(all.count - Self.lip)])
+    }
+
     /// Snow slides down where it is too steep.
     mutating func settle() {
         let maxSlope: Float = 0.7
@@ -81,7 +131,7 @@ struct Drift {
             h[i] += 0.04 * (left - 2 * old + h[i + 1])
             left = old
         }
-        h[0] = 0; h[h.count - 1] = 0
+        if abs(slip) <= 1 { h[0] = 0; h[h.count - 1] = 0 }
     }
 }
 
@@ -97,11 +147,13 @@ final class Snow {
     /// Drifts whose window is on screen right now.
     private(set) var visible: [UInt32] = []
     private(set) var ground: Drift
+    var snowmen: [Snowman]
     private var time: Float = 0, remainder: Float = 0
 
     init(width: Float, height: Float, top: Float) {
         self.width = width; self.height = height; self.top = top
         ground = Drift(x: -30, y: height, width: width + 60, maxHeight: 30, wave: 1)
+        snowmen = [0.25, 0.75].map { Snowman(x: width * $0, target: width * $0) }
     }
 
     /// `windows` from front to back. `exists` tells closed windows from minimized ones or ones on another Space.
@@ -124,15 +176,17 @@ final class Snow {
             p.resize(columns, keepLeft: dx == 0)
             p.x = x; p.y = f.y
             let t = max(dt, 0.004)
-            p.vx = resized ? 0 : p.vx * 0.6 + dx / t * 0.4
+            p.vx = resized ? 0 : max(-3000, min(3000, p.vx * 0.6 + dx / t * 0.4))
             p.vy = resized ? 0 : p.vy * 0.6 + dy / t * 0.4
+            if resized { p.snowVx = 0 }
             let inFront = windows[..<order]
             for i in p.exposed.indices {
                 let sx = p.x + Float(i) * Drift.columnWidth
                 p.exposed[i] = !inFront.contains { sx >= $0.x && sx <= $0.x + $0.width && f.y > $0.y && f.y - 2 < $0.y + $0.height }
             }
             p.cooldown -= dt
-            if hypot(p.vx, p.vy) > 800, p.cooldown <= 0 {
+            // Torn off sideways, or the window drops away underneath.
+            if abs(p.slip) > 900 || p.vy > 700, p.cooldown <= 0 {
                 p.cooldown = 0.1
                 for _ in 0...(p.h.count / 250) { breakPiece(&p) }
             }
@@ -166,12 +220,15 @@ final class Snow {
     }
 
     @discardableResult
-    private func detach(_ p: inout Drift, _ range: Range<Int>) -> Bool {
+    private func detach(_ p: inout Drift, _ whole: Range<Int>) -> Bool {
+        // Thin ends stay behind, otherwise the piece looks like a stick.
+        guard let first = whole.first(where: { p.h[$0] > 2 }), let last = whole.last(where: { p.h[$0] > 2 }), last - first > 6 else { return false }
+        let range = first..<(last + 1)
         let piece = Array(p.h[range])
         guard piece.reduce(0, +) > 1.2 * Float(piece.count), range.allSatisfy({ p.exposed[$0] }) else { return false }
         for i in range { p.h[i] = 0 }
         // One point below the edge, so the piece falls in front of its own window.
-        chunks.append(Chunk(x: p.x + Float(range.lowerBound) * Drift.columnWidth, y: p.y + 1, vx: max(-220, min(220, p.vx * 0.2)),
+        chunks.append(Chunk(x: p.x + Float(range.lowerBound) * Drift.columnWidth, y: p.y + 1, vx: p.snowVx * 0.6,
                                vy: .random(in: 0...60), spin: .random(in: -0.35...0.35), h: piece))
         return true
     }
@@ -221,6 +278,26 @@ final class Snow {
         return true
     }
 
+    /// Overhanging snow breaks off once it reaches out too far or the sliding stops.
+    private func dropLips(_ p: inout Drift) {
+        let stopped = abs(p.slip) <= 1
+        if p.lips.left[0] > 0.8 || stopped, p.lips.left.contains(where: { $0 > 0 }) {
+            dropLip(p.lips.left, x: p.x - Float(Drift.lip) * Drift.columnWidth, p, spin: -0.7)
+            p.lips.left = Array(repeating: 0, count: Drift.lip)
+        }
+        if p.lips.right[Drift.lip - 1] > 0.8 || stopped, p.lips.right.contains(where: { $0 > 0 }) {
+            dropLip(p.lips.right, x: p.x + Float(p.h.count) * Drift.columnWidth, p, spin: 0.7)
+            p.lips.right = Array(repeating: 0, count: Drift.lip)
+        }
+    }
+
+    private func dropLip(_ h: [Float], x: Float, _ p: Drift, spin: Float) {
+        guard h.reduce(0, +) > 8 else { return }
+        chunks.append(Chunk(x: x, y: p.y + 1, vx: p.snowVx * 0.6, vy: 0, spin: spin, h: h))
+    }
+
+    var isSliding: Bool { visible.contains { abs(drifts[$0]!.slip) > 1 } }
+
     private func dropClump(_ amount: Float, x: Float, _ y: Float, vx: Float) {
         let n = max(6, Int((amount * 2).squareRoot())), tall = amount / Float(n) * 1.5
         let h = (0..<n).map { i in let u = (Float(i) + 0.5) / Float(n) * 2 - 1; return tall * (1 - u * u) }
@@ -254,16 +331,77 @@ final class Snow {
         let falling = chunks
         chunks = []
         for b in falling { fall(b, dt) }
-        for id in visible { drifts[id]?.settle() }
+        for id in visible {
+            drifts[id]!.slide(dt)
+            dropLips(&drifts[id]!)
+            drifts[id]!.settle()
+        }
         ground.settle()
+        for i in snowmen.indices { work(i, dt) }
+    }
+
+    func groundHeight(at x: Float) -> Float {
+        ground.h[max(0, min(ground.h.count - 1, Int((x - ground.x) / Drift.columnWidth)))]
+    }
+
+    private func work(_ i: Int, _ dt: Float) {
+        var man = snowmen[i]
+        // The more snow, the faster they work. That keeps a thin layer without ever clearing everything.
+        let pace = max(0.35, min(3, ground.h.reduce(0, +) / Float(ground.h.count) / 4))
+        if man.isWalking {
+            let way = man.target - man.x, stride = 45 * max(1, pace) * dt
+            if abs(way) > stride {
+                man.facing = way > 0 ? 1 : -1
+                man.x += man.facing * stride
+            } else {
+                man.shovelsLeft = .random(in: 5...9)
+                man.phase = 0
+                man.facing = man.x < width * 0.2 ? 1 : man.x > width * 0.8 ? -1 : Bool.random() ? 1 : -1
+            }
+        } else {
+            let before = man.phase
+            man.phase += dt * pace
+            if man.phase < 0.4 {
+                let near = man.x + man.facing * 6, far = man.x + man.facing * 38
+                for c in ground.h.indices {
+                    let x = ground.x + Float(c) * Drift.columnWidth
+                    guard x > min(near, far), x < max(near, far) else { continue }
+                    let taken = ground.h[c] * min(1, dt * pace * 14)
+                    ground.h[c] -= taken; man.load += taken
+                }
+            }
+            if before < Snowman.throwPhase, man.phase >= Snowman.throwPhase, man.load > 4 {
+                let n = 9, tall = min(9, man.load / 9)
+                let h = (0..<n).map { c in let u = (Float(c) + 0.5) / Float(n) * 2 - 1; return tall * (1 - u * u) }
+                chunks.append(Chunk(x: man.x - man.facing * 10 - 9, y: height - 44, vx: -man.facing * 80, vy: -170, spin: -man.facing * 3, h: h, isThrown: true))
+            }
+            if man.phase > 0.8 { man.x += man.facing * 26 * dt * pace / 0.2 }
+            if man.phase >= 1 {
+                man.phase = 0; man.load = 0; man.shovelsLeft -= 1
+                if man.x < 40 || man.x > width - 40 { man.shovelsLeft = 0 }
+                if man.isWalking { man.target = nextSpot(for: i, from: man.x) }
+            }
+        }
+        snowmen[i] = man
+    }
+
+    /// Deep snow close by, away from the other snowman.
+    private func nextSpot(for i: Int, from x: Float) -> Float {
+        func score(_ spot: Float) -> Float {
+            let depth = stride(from: Float(-30), through: 30, by: 10).reduce(0) { $0 + groundHeight(at: spot + $1) } / 7
+            let crowded = snowmen.indices.contains { $0 != i && min(abs(snowmen[$0].x - spot), abs(snowmen[$0].target - spot)) < width * 0.2 }
+            return depth - abs(spot - x) * 0.006 - (crowded ? 100 : 0)
+        }
+        return stride(from: Float(50), through: width - 50, by: 40).max { score($0) < score($1) } ?? x
     }
 
     private func fall(_ old: Chunk, _ dt: Float) {
         var b = old
         b.vy = min(1000, b.vy + 900 * dt)
         b.x += b.vx * dt; b.y += b.vy * dt; b.angle += b.spin * dt
-        for id in visible where land(&b, on: &drifts[id]!, from: old.y) { return }
-        if land(&b, on: &ground, from: old.y) || b.y > height + 60 { return }
+        if !b.isThrown { for id in visible where land(&b, on: &drifts[id]!, from: old.y) { return } }
+        if !b.isThrown, land(&b, on: &ground, from: old.y) { return }
+        if b.y > height + 60 { return }
         chunks.append(b)
     }
 
@@ -302,6 +440,7 @@ final class Snow {
 /// `Snowfall --test`
 func selfTest() {
     let s = Snow(width: 1000, height: 700, top: 30)
+    s.snowmen = []
     let back = Window(id: 1, x: 100, y: 300, width: 400, height: 200)
     let front = Window(id: 2, x: 300, y: 200, width: 400, height: 300)
     let full = Window(id: 3, x: 0, y: 30, width: 1000, height: 670)
@@ -325,17 +464,41 @@ func selfTest() {
     run(0.02, [narrow, back, full])
     precondition(s.drifts[2]!.h.count == 143 && s.drifts[2]!.limit.count == 143 && s.drifts[2]!.exposed.count == 143, "resizing")
 
+    // Dragging: gently the snow stays on, hard it slides against the motion and falls off.
+    var x: Float = 400
+    func drag(_ speed: Float, _ seconds: Float) {
+        for _ in 0..<Int(seconds * 60) {
+            x += speed / 60
+            _ = s.update(windows: [Window(id: 2, x: x, y: 200, width: 300, height: 300), back, full], dt: 1 / 60, exists: { _ in true })
+            s.step(1 / 60)
+        }
+    }
+    func center() -> Float { let h = s.drifts[2]!.h; return zip(h.indices, h).reduce(0) { $0 + Float($1.0) * $1.1 } / amount(2) }
+    s.intensity = 0
+    run(2, [narrow, back, full])
+    let resting = amount(2)
+    drag(60, 1)
+    precondition(s.chunks.isEmpty && amount(2) > resting * 0.97, "gentle dragging keeps the snow on")
+    let centerBefore = center()
+    drag(500, 0.15)
+    precondition(center() < centerBefore - 3, "snow slides against the motion")
+    drag(1400, 0.25)
+    precondition(amount(2) < resting * 0.8 && !s.chunks.isEmpty, "a hard pull throws snow off")
+    s.intensity = 4
+    run(40, [narrow, back, full])
+    s.intensity = 0
+
     let calm = amount(2), flakes = s.flakes.count, groundBefore = s.ground.h.reduce(0, +)
     for i in 0..<30 {
         let f = Window(id: 2, x: 400 + (i % 10 < 5 ? 1 : -1) * Float(i % 5) * 40, y: 200, width: 300, height: 300)
         _ = s.update(windows: [f, back, full], dt: 1 / 60, exists: { _ in true })
+        s.step(1 / 60)
     }
     precondition(amount(2) < calm * 0.6, "shaking throws off snow")
-    precondition(!s.chunks.isEmpty && s.flakes.count == flakes, "shaken snow falls as chunks, not as flakes")
+    precondition(!s.chunks.isEmpty && s.flakes.count <= flakes, "shaken snow falls as chunks, not as flakes")
     let pieces = s.chunks.count
     _ = s.update(windows: [back, full], dt: 1 / 60, exists: { $0 != 2 })
     precondition(s.drifts[2] == nil && s.chunks.count >= pieces, "a closed window drops its snow")
-    s.intensity = 0
     run(3, [back, full], present: [1, 3])
     precondition(s.chunks.isEmpty && s.ground.h.reduce(0, +) > groundBefore, "chunks land")
 
@@ -347,5 +510,21 @@ func selfTest() {
     precondition(abs(amount(1) - total) < total * 0.01, "pushed snow is not lost")
     for x in stride(from: Float(250), through: 90, by: -10) { _ = s.update(mouse: (x, 297), dt: 1 / 60) }
     precondition(!s.chunks.isEmpty, "snow pushed past the end falls")
+
+    for intensity in [Float(0.4), 1, 3] {
+        let s = Snow(width: 1700, height: 1100, top: 30)
+        s.intensity = intensity
+        for _ in 0..<(300 * 30) { s.step(1 / 30) }
+        var mean: Float = 0, bare = 0
+        for _ in 0..<1800 {
+            s.step(1 / 30)
+            mean += s.ground.h.reduce(0, +) / Float(s.ground.h.count) / 1800
+            if s.ground.h.filter({ $0 < 0.4 }).count > 20 { bare += 1 }
+        }
+        if CommandLine.arguments.contains("-v") { print("intensity", intensity, "layer", mean, "bare spots", Float(bare) / 1800) }
+        precondition(mean > 1 && mean < 12, "snowmen keep a thin layer")
+        precondition(bare > 1200, "there are bare spots where they work")
+        precondition(s.snowmen.allSatisfy { $0.x > 0 && $0.x < 1700 }, "snowmen stay on screen")
+    }
     print("Self-test passed")
 }

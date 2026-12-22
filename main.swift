@@ -14,14 +14,33 @@ fragment float4 flakeF(VertexOut p [[stage_in]], float2 uv [[point_coord]]) {
     float a = p.a * smoothstep(0.5, 0.18, length(uv - 0.5));
     return float4(0.97 * a, 0.985 * a, a, a);
 }
-// Drift: x, y, alpha, depth below the surface
-vertex VertexOut driftV(uint i [[vertex_id]], constant float4 *v [[buffer(0)]], constant float4 &s [[buffer(1)]]) {
-    float4 f = v[i];
-    return { float4(f.x / s.x * 2 - 1, 1 - f.y / s.y * 2, 0, 1), 1, f.z, f.w };
+// Snow surface, two float4 per vertex: x, y, alpha, depth below the surface | texture position u, v
+struct SnowOut { float4 pos [[position]]; float a; float depth; float2 uv; };
+vertex SnowOut driftV(uint i [[vertex_id]], constant float4 *v [[buffer(0)]], constant float4 &s [[buffer(1)]]) {
+    float4 f = v[i * 2];
+    return { float4(f.x / s.x * 2 - 1, 1 - f.y / s.y * 2, 0, 1), f.z, f.w, v[i * 2 + 1].xy };
 }
-fragment float4 driftF(VertexOut p [[stage_in]]) {
-    float3 c = mix(float3(0.98, 0.99, 1), float3(0.74, 0.83, 0.95), saturate(p.depth / 20));
-    return float4(c * p.a, p.a);
+static float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+static float noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3 - 2 * f);
+    return mix(mix(hash(i), hash(i + float2(1, 0)), f.x), mix(hash(i + float2(0, 1)), hash(i + 1), f.x), f.y);
+}
+static float lumps(float2 p) { return noise(p * 0.11) * 0.6 + noise(p * 0.27) * 0.28 + noise(p * 0.6) * 0.12; }
+fragment float4 driftF(SnowOut p [[stage_in]]) {
+    // Lit from the upper left: lumps facing the light are bright, the others bluish.
+    float light = (lumps(p.uv) - lumps(p.uv + float2(-1.6, 1.6))) * 2.6;
+    float shade = saturate(0.30 + p.depth / 26 - light);
+    float3 c = mix(float3(1, 1, 1), float3(0.66, 0.77, 0.93), shade * 0.85);
+    c = mix(float3(1), c, smoothstep(0.0, 3.5, p.depth));          // bright crust
+    c += (hash(floor(p.uv * 2)) - 0.5) * 0.07;                    // grain
+    c += step(0.992, hash(floor(p.uv * 2) + 71)) * 0.25;               // glitter
+    float a = p.a * smoothstep(-0.2, 0.9, p.depth + 1.1 - noise(p.uv * 0.8) * 1.3);   // fluffy rim
+    return float4(saturate(c) * a, a);
 }
 """
 
@@ -30,6 +49,7 @@ final class Stage: NSObject, MTKViewDelegate {
     let panel: NSPanel
     let snow: Snow
     private let screenRect: CGRect
+    private let snowmen = [SnowmanLayer(scarf: .systemRed, topHat: true), SnowmanLayer(scarf: .systemTeal, topHat: false)]
     private let queue: MTLCommandQueue
     private let flakePipeline, driftPipeline: MTLRenderPipelineState
     private var lastFrame = CACurrentMediaTime(), lastPoll = 0.0, movingUntil = 0.0, fastUntil = 0.0
@@ -55,7 +75,7 @@ final class Stage: NSObject, MTKViewDelegate {
         flakePipeline = try pipe("flake"); driftPipeline = try pipe("drift")
 
         panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .floating   // above windows, below the Dock and menus
+        panel.level = NSWindow.Level(Int(CGWindowLevelForKey(.dockWindow)) + 1)   // above windows and the Dock, below menus
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -67,12 +87,17 @@ final class Stage: NSObject, MTKViewDelegate {
         let view = MTKView(frame: CGRect(origin: .zero, size: screen.frame.size), device: device)
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.layer?.isOpaque = false
-        // Snow is soft: 1x instead of Retina resolution saves three quarters of the memory.
-        view.autoResizeDrawable = false
-        view.drawableSize = screen.frame.size
+        (view.layer as? CAMetalLayer)?.maximumDrawableCount = 2   // saves a third of the memory
         view.preferredFramesPerSecond = 30
         view.delegate = self
-        panel.contentView = view
+        let content = NSView(frame: view.frame)
+        content.wantsLayer = true
+        content.addSubview(view)
+        let figures = NSView(frame: view.frame)
+        figures.wantsLayer = true
+        snowmen.forEach { figures.layer!.addSublayer($0) }
+        content.addSubview(figures)
+        panel.contentView = content
         panel.setFrame(screen.frame, display: true)
         panel.orderFrontRegardless()
     }
@@ -106,49 +131,71 @@ final class Stage: NSObject, MTKViewDelegate {
             lastPoll = now
         }
         let dt = Float(min(now - lastFrame, 0.05))
-        if snow.update(mouse: mouse(), dt: dt) || !snow.chunks.isEmpty { fastUntil = now + 0.4 }
+        if snow.update(mouse: mouse(), dt: dt) || snow.chunks.contains(where: { !$0.isThrown }) || snow.isSliding { fastUntil = now + 0.4 }
         let rate = now < max(movingUntil, fastUntil) ? 60 : 30
         if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }   // setting it is expensive
         snow.step(dt)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(snow.groundHeight(at: man.x)) - 1) }
+        CATransaction.commit()
         lastFrame = now
 
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(), let enc = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         var viewport = SIMD4<Float>(snow.width, snow.height, Float(view.drawableSize.width) / snow.width, 0)
         enc.setVertexBytes(&viewport, length: 16, index: 1)
-        func render(_ v: [SIMD4<Float>], _ pipe: MTLRenderPipelineState, _ type: MTLPrimitiveType) {
+        func render(_ v: [SIMD4<Float>], count: Int, _ pipe: MTLRenderPipelineState, _ type: MTLPrimitiveType) {
             guard !v.isEmpty, let b = view.device?.makeBuffer(bytes: v, length: v.count * 16) else { return }
             enc.setRenderPipelineState(pipe)
             enc.setVertexBuffer(b, offset: 0, index: 0)
-            enc.drawPrimitives(type: type, vertexStart: 0, vertexCount: v.count)
+            enc.drawPrimitives(type: type, vertexStart: 0, vertexCount: count)
         }
         var vertices: [SIMD4<Float>] = []
         for p in snow.visible.compactMap({ snow.drifts[$0] }) + [snow.ground] {
-            triangles(p.h, exposed: p.exposed, in: &vertices) { i, v in SIMD2(p.x + Float(i) * Drift.columnWidth, p.y - v) }
+            // The snow leans back while it slides.
+            let lean = max(-5, min(5, p.slip * 0.012)) / 15
+            func add(_ h: [Float], _ exposed: [Bool]?, from first: Int) {
+                triangles(h, exposed: exposed, seed: p.wave * 37 - p.travel + Float(first) * Drift.columnWidth, in: &vertices) { i, v in
+                    SIMD2(p.x + Float(first + i) * Drift.columnWidth + lean * max(0, v), p.y - v)
+                }
+            }
+            add(p.h, p.exposed, from: 0)
+            if p.exposed.first! { add(p.lips.left + [p.h[0]], nil, from: -Drift.lip) }
+            if p.exposed.last! { add([p.h.last!] + p.lips.right, nil, from: p.h.count - 1) }
         }
         for b in snow.chunks {
             // Rotated around its own center.
             let c = cos(b.angle), s = sin(b.angle), middle = b.width / 2, tall = (b.h.max() ?? 0) / 2
-            triangles(b.h, exposed: nil, in: &vertices) { i, v in
+            triangles(b.h, exposed: nil, seed: b.seed, in: &vertices) { i, v in
                 let u = Float(i) * Drift.columnWidth - middle, w = tall - v
                 return SIMD2(b.x + middle + u * c - w * s, b.y - tall + u * s + w * c)
             }
         }
-        render(vertices, driftPipeline, .triangle)
-        render(snow.flakes.map { SIMD4($0.x, $0.y, $0.r, 0.55 + 0.15 * min($0.r, 3)) }, flakePipeline, .point)
+        render(vertices, count: vertices.count / 2, driftPipeline, .triangle)
+        render(snow.flakes.map { SIMD4($0.x, $0.y, $0.r, 0.55 + 0.15 * min($0.r, 3)) }, count: snow.flakes.count, flakePipeline, .point)
         enc.endEncoding()
         buffer.present(drawable)
         buffer.commit()
     }
 
     /// `position` turns a column and a height above the bottom edge into a point on the screen.
-    private func triangles(_ h: [Float], exposed: [Bool]?, in v: inout [SIMD4<Float>], position: (Int, Float) -> SIMD2<Float>) {
-        func vertex(_ i: Int, _ height: Float, _ alpha: Float, _ depth: Float) -> SIMD4<Float> { SIMD4(lowHalf: position(i, height), highHalf: SIMD2(alpha, depth)) }
+    private func triangles(_ h: [Float], exposed: [Bool]?, seed: Float, in v: inout [SIMD4<Float>], position: (Int, Float) -> SIMD2<Float>) {
+        func vertex(_ i: Int, _ height: Float, _ alpha: Float, _ depth: Float) {
+            v.append(SIMD4(lowHalf: position(i, height), highHalf: SIMD2(alpha, depth)))
+            v.append(SIMD4(seed + Float(i) * Drift.columnWidth, height, 0, 0))
+        }
         for i in 1..<h.count where (exposed.map { $0[i] && $0[i - 1] } ?? true) && h[i] + h[i - 1] > 0.3 {
-            let a = h[i - 1], b = h[i]
-            func band(_ lo: SIMD4<Float>, _ ro: SIMD4<Float>, _ lu: SIMD4<Float>, _ ru: SIMD4<Float>) { v += [lo, ro, lu, ro, ru, lu] }
-            band(vertex(i - 1, a + 0.8, 0, 0), vertex(i, b + 0.8, 0, 0), vertex(i - 1, a, 1, 0), vertex(i, b, 1, 0))   // soft top edge
-            band(vertex(i - 1, a, 1, 0), vertex(i, b, 1, 0), vertex(i - 1, -1, 1, a), vertex(i, -1, 1, b))
+            // Top edge fading out, then the body.
+            for (top, topAlpha, bottom) in [(Float(0.8), Float(0), Float(0)), (0, 1, -1)] {
+                func corner(_ c: Int, _ isTop: Bool) {
+                    if isTop { vertex(c, h[c] + top, topAlpha, 0) }
+                    else if bottom < 0 { vertex(c, -1, 1, h[c] + 1) }
+                    else { vertex(c, h[c], 1, 0) }
+                }
+                corner(i - 1, true); corner(i, true); corner(i - 1, false)
+                corner(i, true); corner(i, false); corner(i - 1, false)
+            }
         }
     }
 }
