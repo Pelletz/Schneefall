@@ -63,20 +63,6 @@ fragment float4 ballF(VertexOut p [[stage_in]], float2 uv [[point_coord]]) {
 }
 """
 
-private extension Window {
-    init(id: UInt32, _ r: CGRect, in screen: CGRect) {
-        self.init(id: id, x: Float(r.minX - screen.minX), y: Float(r.minY - screen.minY), width: Float(r.width), height: Float(r.height))
-    }
-}
-
-/// Bounds of the Dock, in the same coordinates as the window list. Private function, but the only one that needs no permission.
-let dockRect: () -> CGRect? = {
-    typealias GetRect = @convention(c) (UnsafeMutablePointer<CGRect>) -> Void
-    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CoreDockGetRect") else { return { nil } }
-    let get = unsafeBitCast(symbol, to: GetRect.self)
-    return { var r = CGRect.zero; get(&r); return r.width > 80 ? r : nil }
-}()
-
 /// A transparent window over one screen that lets clicks through.
 final class Stage: NSObject, MTKViewDelegate {
     let panel: NSPanel
@@ -137,17 +123,13 @@ final class Stage: NSObject, MTKViewDelegate {
 
     private func windows() -> [Window] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
-        let dock = isDockHere ? dockRect().map { [Window(id: Snow.dockID, $0, in: screenRect)] } ?? [] : []
-        return dock + list.compactMap { w in
+        return list.compactMap { w in
             guard w[kCGWindowLayer] as? Int == 0, (w[kCGWindowAlpha] as? Double ?? 1) > 0.1,
                   let id = w[kCGWindowNumber] as? UInt32, let b = w[kCGWindowBounds] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: b), r.width > 40, r.height > 40, r.intersects(screenRect) else { return nil }
-            return Window(id: id, r, in: screenRect)
+            return Window(id: id, x: Float(r.minX - screenRect.minX), y: Float(r.minY - screenRect.minY), width: Float(r.width), height: Float(r.height))
         }
     }
-
-    /// The Dock takes away space at the bottom of the screen it is on, unless it hides itself.
-    private var isDockHere: Bool { panel.screen.map { $0.visibleFrame.minY - $0.frame.minY > 5 } ?? false }
 
     /// Mouse position on this screen. While a button is down the user is dragging, not pushing.
     private func mouse() -> (x: Float, y: Float)? {
@@ -174,7 +156,7 @@ final class Stage: NSObject, MTKViewDelegate {
         snow.step(dt)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(man.lift) - 1, dt: dt) }
+        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(snow.depth(at: man.x)) - 1, dt: dt) }
         CATransaction.commit()
         lastFrame = now
 
