@@ -14,6 +14,11 @@ fragment float4 flakeF(VertexOut p [[stage_in]], float2 uv [[point_coord]]) {
     float a = p.a * smoothstep(0.5, 0.18, length(uv - 0.5));
     return float4(0.97 * a, 0.985 * a, a, a);
 }
+// Snowball: x, y, radius, angle
+vertex VertexOut ballV(uint i [[vertex_id]], constant float4 *v [[buffer(0)]], constant float4 &s [[buffer(1)]]) {
+    float4 f = v[i];
+    return { float4(f.x / s.x * 2 - 1, 1 - f.y / s.y * 2, 0, 1), (f.z * 2 + 4) * s.z, f.w, f.z };
+}
 // Snow surface, two float4 per vertex: x, y, alpha, depth below the surface | texture position u, v
 struct SnowOut { float4 pos [[position]]; float a; float depth; float2 uv; };
 vertex SnowOut driftV(uint i [[vertex_id]], constant float4 *v [[buffer(0)]], constant float4 &s [[buffer(1)]]) {
@@ -42,16 +47,44 @@ fragment float4 driftF(SnowOut p [[stage_in]]) {
     float a = p.a * smoothstep(-0.2, 0.9, p.depth + 1.1 - noise(p.uv * 0.8) * 1.3);   // fluffy rim
     return float4(saturate(c) * a, a);
 }
+fragment float4 ballF(VertexOut p [[stage_in]], float2 uv [[point_coord]]) {
+    float r = p.depth;
+    float2 q = (uv - 0.5) * (2 * r + 4) / r;                       // 1 at the rim
+    float d = length(q);
+    float3 n = float3(q, sqrt(saturate(1 - d * d)));
+    float2 turned = float2(q.x * cos(p.a) + q.y * sin(p.a), q.y * cos(p.a) - q.x * sin(p.a));
+    float2 t = turned * (1 + 0.35 * d * d) * r + 200;             // the texture rolls along, the light stays
+    float bumps = (lumps(t * 1.6) - lumps(t * 1.6 + float2(-1.6, 1.6))) * 1.5;
+    float light = dot(n, normalize(float3(-0.45, -0.65, 0.62)));
+    float3 c = mix(float3(0.60, 0.70, 0.86), float3(1), saturate(0.42 + 0.62 * light + bumps));
+    c += (hash(floor(t * 2)) - 0.5) * 0.06;
+    float a = smoothstep(1 + 0.6 / r, 1 - 0.9 / r, d + (noise(turned * r * 0.5 + 90) - 0.5) * 0.6 / r);
+    return float4(saturate(c) * a, a);
+}
 """
+
+private extension Window {
+    init(id: UInt32, _ r: CGRect, in screen: CGRect) {
+        self.init(id: id, x: Float(r.minX - screen.minX), y: Float(r.minY - screen.minY), width: Float(r.width), height: Float(r.height))
+    }
+}
+
+/// Bounds of the Dock, in the same coordinates as the window list. Private function, but the only one that needs no permission.
+let dockRect: () -> CGRect? = {
+    typealias GetRect = @convention(c) (UnsafeMutablePointer<CGRect>) -> Void
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CoreDockGetRect") else { return { nil } }
+    let get = unsafeBitCast(symbol, to: GetRect.self)
+    return { var r = CGRect.zero; get(&r); return r.width > 80 ? r : nil }
+}()
 
 /// A transparent window over one screen that lets clicks through.
 final class Stage: NSObject, MTKViewDelegate {
     let panel: NSPanel
     let snow: Snow
     private let screenRect: CGRect
-    private let snowmen = [SnowmanLayer(scarf: .systemRed, topHat: true), SnowmanLayer(scarf: .systemTeal, topHat: false)]
+    private let snowmen = [SnowmanLayer(topHat: true), SnowmanLayer(topHat: false)]
     private let queue: MTLCommandQueue
-    private let flakePipeline, driftPipeline: MTLRenderPipelineState
+    private let flakePipeline, driftPipeline, ballPipeline: MTLRenderPipelineState
     private var lastFrame = CACurrentMediaTime(), lastPoll = 0.0, movingUntil = 0.0, fastUntil = 0.0
 
     init(_ screen: NSScreen, device: MTLDevice) throws {
@@ -72,7 +105,7 @@ final class Stage: NSObject, MTKViewDelegate {
             f.destinationRGBBlendFactor = .oneMinusSourceAlpha; f.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             return try device.makeRenderPipelineState(descriptor: d)
         }
-        flakePipeline = try pipe("flake"); driftPipeline = try pipe("drift")
+        flakePipeline = try pipe("flake"); driftPipeline = try pipe("drift"); ballPipeline = try pipe("ball")
 
         panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = NSWindow.Level(Int(CGWindowLevelForKey(.dockWindow)) + 1)   // above windows and the Dock, below menus
@@ -104,13 +137,17 @@ final class Stage: NSObject, MTKViewDelegate {
 
     private func windows() -> [Window] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
-        return list.compactMap { w in
+        let dock = isDockHere ? dockRect().map { [Window(id: Snow.dockID, $0, in: screenRect)] } ?? [] : []
+        return dock + list.compactMap { w in
             guard w[kCGWindowLayer] as? Int == 0, (w[kCGWindowAlpha] as? Double ?? 1) > 0.1,
                   let id = w[kCGWindowNumber] as? UInt32, let b = w[kCGWindowBounds] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: b), r.width > 40, r.height > 40, r.intersects(screenRect) else { return nil }
-            return Window(id: id, x: Float(r.minX - screenRect.minX), y: Float(r.minY - screenRect.minY), width: Float(r.width), height: Float(r.height))
+            return Window(id: id, r, in: screenRect)
         }
     }
+
+    /// The Dock takes away space at the bottom of the screen it is on, unless it hides itself.
+    private var isDockHere: Bool { panel.screen.map { $0.visibleFrame.minY - $0.frame.minY > 5 } ?? false }
 
     /// Mouse position on this screen. While a button is down the user is dragging, not pushing.
     private func mouse() -> (x: Float, y: Float)? {
@@ -131,13 +168,13 @@ final class Stage: NSObject, MTKViewDelegate {
             lastPoll = now
         }
         let dt = Float(min(now - lastFrame, 0.05))
-        if snow.update(mouse: mouse(), dt: dt) || snow.chunks.contains(where: { !$0.isThrown }) || snow.isSliding { fastUntil = now + 0.4 }
+        if snow.update(mouse: mouse(), dt: dt) || !snow.chunks.isEmpty || snow.isSliding || snow.isRolling { fastUntil = now + 0.4 }
         let rate = now < max(movingUntil, fastUntil) ? 60 : 30
         if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }   // setting it is expensive
         snow.step(dt)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(snow.groundHeight(at: man.x)) - 1) }
+        for (layer, man) in zip(snowmen, snow.snowmen) { layer.show(man, y: CGFloat(man.lift) - 1, dt: dt) }
         CATransaction.commit()
         lastFrame = now
 
@@ -173,6 +210,7 @@ final class Stage: NSObject, MTKViewDelegate {
             }
         }
         render(vertices, count: vertices.count / 2, driftPipeline, .triangle)
+        render(snow.balls.map { SIMD4($0.x, $0.y - $0.radius, $0.radius, $0.angle) }, count: snow.balls.count, ballPipeline, .point)
         render(snow.flakes.map { SIMD4($0.x, $0.y, $0.r, 0.55 + 0.15 * min($0.r, 3)) }, count: snow.flakes.count, flakePipeline, .point)
         enc.endEncoding()
         buffer.present(drawable)
