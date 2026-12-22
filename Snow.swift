@@ -24,13 +24,13 @@ struct Snowman {
     var x: Float
     /// 1 to the right, -1 to the left.
     var facing: Float = 1
-    /// Where the next stretch starts.
-    var target: Float
+    /// Where the next stretch starts. `nil` while there is nothing to clear.
+    var target: Float?
     var shovelsLeft = 0
     /// Position in the current shovelling move, 0 to 1.
     var phase: Float = 0
     var load: Float = 0
-    var isWalking: Bool { shovelsLeft == 0 }
+    var isShovelling: Bool { shovelsLeft > 0 }
 }
 
 struct Window {
@@ -153,7 +153,7 @@ final class Snow {
     init(width: Float, height: Float, top: Float) {
         self.width = width; self.height = height; self.top = top
         ground = Drift(x: -30, y: height, width: width + 60, maxHeight: 30, wave: 1)
-        snowmen = [0.25, 0.75].map { Snowman(x: width * $0, target: width * $0) }
+        snowmen = [0.25, 0.75].map { Snowman(x: width * $0) }
     }
 
     /// `windows` from front to back. `exists` tells closed windows from minimized ones or ones on another Space.
@@ -348,15 +348,18 @@ final class Snow {
         var man = snowmen[i]
         // The more snow, the faster they work. That keeps a thin layer without ever clearing everything.
         let pace = max(0.35, min(3, ground.h.reduce(0, +) / Float(ground.h.count) / 4))
-        if man.isWalking {
-            let way = man.target - man.x, stride = 45 * max(1, pace) * dt
+        if !man.isShovelling {
+            guard let target = man.target ?? nextSpot(for: i, from: man.x) else { return }
+            man.target = target
+            let way = target - man.x, stride = 45 * max(1, pace) * dt
             if abs(way) > stride {
                 man.facing = way > 0 ? 1 : -1
                 man.x += man.facing * stride
             } else {
-                man.shovelsLeft = .random(in: 5...9)
+                man.target = nil
                 man.phase = 0
-                man.facing = man.x < width * 0.2 ? 1 : man.x > width * 0.8 ? -1 : Bool.random() ? 1 : -1
+                man.facing = snowAhead(of: man.x, 1) > snowAhead(of: man.x, -1) ? 1 : -1
+                if snowAhead(of: man.x, man.facing) > 2 { man.shovelsLeft = .random(in: 5...9) }
             }
         } else {
             let before = man.phase
@@ -378,21 +381,25 @@ final class Snow {
             if man.phase > 0.8 { man.x += man.facing * 26 * dt * pace / 0.2 }
             if man.phase >= 1 {
                 man.phase = 0; man.load = 0; man.shovelsLeft -= 1
-                if man.x < 40 || man.x > width - 40 { man.shovelsLeft = 0 }
-                if man.isWalking { man.target = nextSpot(for: i, from: man.x) }
+                if man.x < 40 || man.x > width - 40 || snowAhead(of: man.x, man.facing) < 2 { man.shovelsLeft = 0 }
             }
         }
         snowmen[i] = man
     }
 
-    /// Deep snow close by, away from the other snowman.
-    private func nextSpot(for i: Int, from x: Float) -> Float {
-        func score(_ spot: Float) -> Float {
-            let depth = stride(from: Float(-30), through: 30, by: 10).reduce(0) { $0 + groundHeight(at: spot + $1) } / 7
-            let crowded = snowmen.indices.contains { $0 != i && min(abs(snowmen[$0].x - spot), abs(snowmen[$0].target - spot)) < width * 0.2 }
-            return depth - abs(spot - x) * 0.006 - (crowded ? 100 : 0)
-        }
-        return stride(from: Float(50), through: width - 50, by: 40).max { score($0) < score($1) } ?? x
+    /// Average depth where the next shovel would go in.
+    func snowAhead(of x: Float, _ facing: Float) -> Float {
+        stride(from: Float(8), through: 36, by: 4).reduce(0) { $0 + groundHeight(at: x + facing * $1) } / 8
+    }
+
+    /// Deep snow close by, away from the other snowman. `nil` if no snow is worth the walk.
+    private func nextSpot(for i: Int, from x: Float) -> Float? {
+        func score(_ spot: Float) -> Float { max(snowAhead(of: spot, 1), snowAhead(of: spot, -1)) - abs(spot - x) * 0.006 }
+        return stride(from: Float(50), through: width - 50, by: 40).filter { spot in
+            max(snowAhead(of: spot, 1), snowAhead(of: spot, -1)) > 4 && !snowmen.indices.contains {
+                $0 != i && min(abs(snowmen[$0].x - spot), abs((snowmen[$0].target ?? snowmen[$0].x) - spot)) < width * 0.2
+            }
+        }.max { score($0) < score($1) }
     }
 
     private func fall(_ old: Chunk, _ dt: Float) {
@@ -514,7 +521,20 @@ func selfTest() {
     for intensity in [Float(0.4), 1, 3] {
         let s = Snow(width: 1700, height: 1100, top: 30)
         s.intensity = intensity
-        for _ in 0..<(300 * 30) { s.step(1 / 30) }
+        var started = false, waiting = true
+        let start = s.snowmen.map(\.x)
+        for _ in 0..<(300 * 30) {
+            let before = s.snowmen.map(\.isShovelling)
+            s.step(1 / 30)
+            for (man, was) in zip(s.snowmen, before) where man.isShovelling && !was {
+                let ahead = s.snowAhead(of: man.x, man.facing)
+                precondition(ahead > 1.8, "snowmen only shovel where there is snow")
+                started = true
+            }
+            waiting = waiting && s.ground.h.max()! < 4
+            if waiting { precondition(s.snowmen.map(\.x) == start, "snowmen wait while the ground is bare") }
+        }
+        precondition(started, "snowmen start once there is snow")
         var mean: Float = 0, bare = 0
         for _ in 0..<1800 {
             s.step(1 / 30)

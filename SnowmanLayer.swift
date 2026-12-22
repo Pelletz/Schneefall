@@ -42,13 +42,13 @@ final class SnowmanLayer: CALayer {
             return t * t * (3 - 2 * t)
         }
         let swing = ease(0.4, 0.65) - ease(0.78, 1)
-        let walk = man.isWalking ? sin(CGFloat(man.x) / 5) : 0
-        let lean = man.isWalking ? walk * 0.07 : -0.13 * ease(0, 0.3) + 0.2 * ease(0.4, 0.65) - 0.07 * ease(0.78, 1)
+        let walk = man.target != nil ? sin(CGFloat(man.x) / 5) : 0
+        let lean = !man.isShovelling ? walk * 0.07 : -0.13 * ease(0, 0.3) + 0.2 * ease(0.4, 0.65) - 0.07 * ease(0.78, 1)
         position = CGPoint(x: CGFloat(man.x), y: y + abs(walk) * 2)
         setAffineTransform(CGAffineTransform(scaleX: CGFloat(man.facing), y: 1).rotated(by: lean))
-        shovel.setAffineTransform(CGAffineTransform(rotationAngle: man.isWalking ? 1.1 : swing * 2.1))
-        shovel.position.x = 33 + (man.isWalking ? 0 : 4 * (ease(0, 0.35) - ease(0.4, 0.6)))
-        load.opacity = !man.isWalking && phase > 0.2 && phase < CGFloat(Snowman.throwPhase) ? 1 : 0
+        shovel.setAffineTransform(CGAffineTransform(rotationAngle: !man.isShovelling ? 1.1 : swing * 2.1))
+        shovel.position.x = 33 + (!man.isShovelling ? 0 : 4 * (ease(0, 0.35) - ease(0.4, 0.6)))
+        load.opacity = man.isShovelling && phase > 0.2 && phase < CGFloat(Snowman.throwPhase) ? 1 : 0
     }
 
     private static func body(_ c: CGContext, scarf: NSColor, topHat: Bool) {
