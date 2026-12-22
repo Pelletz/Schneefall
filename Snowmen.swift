@@ -44,8 +44,9 @@ enum Step {
     case grab(Float), lift, throwBall(at: Int)
     case approach(Int, Pose), scare(Int), meet(Int, Pose)
     case climb(UInt32, side: Float, Climb)
-    case clearWindow(UInt32, side: Float, passes: Int)
-    case descend(UInt32, side: Float, Descent)
+    /// Once across the whole window, from one side to the other.
+    case clearWindow(UInt32, side: Float, with: Method)
+    case goDown(UInt32, side: Float), descend(UInt32, side: Float, Descent)
     case callHelp(at: Float), leap(to: Float), fall(Pose)
     /// Pushes snow together for someone to jump into.
     case pile(Float)
@@ -270,6 +271,8 @@ extension Snow {
         switch step {
         case .walk(let target, let pose):
             set(&man, pose)
+            var target = target
+            if let place = man.place, let p = drifts[place] { target = max(p.x + 8, min(end(p) - 8, target)) }   // the window may have moved
             return walk(&man, to: target, (pose == .sneak ? 34 : pose == .hurry ? 170 : 55 * pace) * dt)
 
         case .face(let side):
@@ -365,22 +368,17 @@ extension Snow {
             if man.y >= top - 26 { set(&man, .pullUp) }
             return false
 
-        case .clearWindow(let id, let side, let passes):
+        case .clearWindow(let id, let side, let method):
             guard let p = visible.contains(id) ? drifts[id] : nil else { startFalling(&man); return false }
-            let total = p.h.reduce(0, +)
-            man.script.removeFirst()
-            if passes <= 0 || total < 2.5 * Float(p.h.count) || p.h.count < 60 {
-                man.script = [.act(.cheer, 1.5), .walk(side < 0 ? p.x + 20 : end(p) - 20)] + wayDown(p, id, side, climbed: man.prop != nil)
-            } else {
-                // As much as fits on the shovel, alternating between both ends.
-                let away: Float = passes % 2 == 0 ? side : -side
-                var c = 0, gathered: Float = 0
-                while c < p.h.count - 20, gathered < 900 { gathered += p.h[away < 0 ? c : p.h.count - 1 - c]; c += 1 }
-                let spot = (away < 0 ? p.x : end(p)) - away * max(50, Float(c) * Drift.columnWidth)
-                let methods: [Method] = [.push, .push, .bellySlide, .snowblower, .toss, .kick, .roll, .blow, .spin, .sweep]
-                man.script = [.walk(spot), .face(away), .clear(methods.randomElement()!), .clearWindow(id, side: side, passes: passes - 1)]
-            }
-            man.stepTime = 0; man.phase = 0
+            func x(_ side: Float) -> Float { side < 0 ? p.x + 8 : end(p) - 8 }
+            man.script = [.walk(x(side)), .face(-side), .clear(method), .walk(x(-side)), .act(.cheer, 1.5), .goDown(id, side: side)]
+            man.stepTime = 0
+            return false
+
+        case .goDown(let id, let side):
+            guard let p = visible.contains(id) ? drifts[id] : nil else { startFalling(&man); return false }
+            man.script = wayDown(p, id, side, climbed: man.prop != nil)
+            man.stepTime = 0
             return false
 
         case .descend(let id, let side, let way):
@@ -513,8 +511,9 @@ extension Snow {
         // The ground goes on a little past the screen, so snow really leaves it.
         let edge = side < 0 ? (isGround ? -20 : p.x) : (isGround ? width + 20 : end(p))
         func past(_ reach: Float) -> Bool { (man.x + side * reach - edge) * side >= 0 }
-        let hurry = isGround ? pace : 1.6, left = sum(p, from: man.x - side * 5, side)
-        var isDone = t > 30 || left + man.load < 15
+        let hurry = isGround ? pace : 2, left = sum(p, from: man.x - side * 5, side)
+        // On a window he always goes to the end: snow he threw ahead may still be in the air.
+        var isDone = t > (isGround ? 30 : 120) || isGround && left + man.load < 15
         func fallsOff(_ snow: Float) {
             guard !isGround else { return }   // off the screen and gone
             man.load += snow
@@ -526,7 +525,7 @@ extension Snow {
             let (pose, reach, strength, speed): (Pose, Float, Float, Float) =
                 method == .push ? (.push, 31, 1000, 45) : method == .sweep ? (.sweep, 30, 650, 60) : (.bellySlide, 34, 800, 95)
             set(&man, pose)
-            let (heap, spilled) = shovel(&p, blade: man.x + side * reach, side, strength: strength)
+            let (heap, spilled) = shovel(&p, blade: man.x + side * reach, side, strength: isGround ? strength : .infinity)
             fallsOff(spilled)
             man.x += side * speed * hurry * (1 - 0.5 * min(1, heap / strength)) * dt
             isDone = isDone || past(reach)
@@ -552,9 +551,9 @@ extension Snow {
         case .snowblower:
             set(&man, .snowblower)
             man.x += side * 42 * hurry * dt
-            man.load += take(&p, man.x + side * 14, man.x + side * 46, most: 500 * hurry * dt + 6)
+            man.load += take(&p, man.x + side * 14, man.x + side * 46, most: isGround ? 500 * hurry * dt + 6 : .infinity)
             if Int(t * 12) != Int((t - dt) * 12) {
-                let shot = min(man.load, 90)
+                let shot = min(man.load, isGround ? 90 : 200)
                 fling(shot, x: man.x + side * 30, y: man.y + 40, vx: side * .random(in: 260...380), vy: .random(in: 280...380))
                 man.load -= shot
             }
@@ -564,7 +563,7 @@ extension Snow {
             let isToss = method == .toss, beat: Float = (isToss ? 1 : 0.5) / max(1, hurry * 0.6)
             set(&man, isToss ? .toss : .kick)
             let u = (t / beat).truncatingRemainder(dividingBy: 1)
-            if u < 0.35 { man.load += take(&p, man.x + side * 8, man.x + side * 44, most: max(0, (isToss ? 190 : 80) - man.load) * min(1, 12 * dt)) }
+            if u < 0.35 { man.load += take(&p, man.x + side * 8, man.x + side * 44, most: max(0, (isToss ? isGround ? 190 : 900 : 80) - man.load) * min(1, 12 * dt)) }
             else if man.load > 0, u > 0.5 {
                 fling(man.load, x: man.x + side * 26, y: man.y + (isToss ? 45 : 10), vx: side * .random(in: 260...380), vy: isToss ? 330 : 210)
                 man.load = 0
@@ -575,9 +574,9 @@ extension Snow {
         case .spin:
             set(&man, .spin)
             man.x += side * 62 * hurry * dt
-            man.load += take(&p, man.x - 18, man.x + side * 30, most: 600 * dt * hurry + 6)
+            man.load += take(&p, man.x - 18, man.x + side * 30, most: isGround ? 600 * dt * hurry + 6 : .infinity)
             if Int(t * 14) != Int((t - dt) * 14) {
-                let shot = min(man.load, 60), way: Float = Int.random(in: 0..<4) == 0 ? -1 : 1
+                let shot = min(man.load, isGround ? 60 : 200), way: Float = isGround && Int.random(in: 0..<4) == 0 ? -1 : 1
                 fling(shot, x: man.x + side * way * 20, y: man.y + .random(in: 10...45), vx: side * way * .random(in: 150...380), vy: .random(in: 120...360))
                 man.load -= shot
             }
@@ -610,7 +609,8 @@ extension Snow {
             } else { isDone = false }
         }
         if place == Self.groundID { ground = p } else { drifts[place] = p }
-        if isDone { fling(man.load, x: man.x + side * 24, y: man.y + 10, vx: side * 60, vy: 60); man.load = 0 }
+        // The rest goes over the edge, not back onto the window.
+        if isDone { fling(man.load, x: isGround ? man.x + side * 24 : edge + side * 30, y: man.y + 10, vx: side * 60, vy: 60); man.load = 0 }
         return isDone
     }
 
@@ -706,7 +706,10 @@ extension Snow {
         }
     }
 
-    func sendClimber(to id: UInt32, side: Float, _ climb: Climb) {
+    /// What works on a window: everything that takes all the snow along.
+    static let windowMethods: [Method] = [.push, .toss, .blow, .snowblower, .bellySlide, .sweep, .spin]
+
+    func sendClimber(to id: UInt32, side: Float, _ climb: Climb, with method: Method = windowMethods.randomElement()!) {
         guard let p = drifts[id] else { return }
         climberCount += 1
         climberPause = 25
@@ -714,17 +717,20 @@ extension Snow {
         var man = Snowman(id: 1 + climberCount, style: 2 + climberCount % 2, x: from)
         // Cannon and trampoline need a little distance.
         let start = max(45, min(width - 45, x + side * (climb == .cannon ? 150 : climb == .trampoline ? 45 : 0)))
-        man.script = [.walk(start), .face(-side), .act(.notice, 1), .climb(id, side: side, climb), .clearWindow(id, side: side, passes: 7)]
+        man.script = [.walk(start), .face(-side), .act(.notice, 1), .climb(id, side: side, climb), .clearWindow(id, side: side, with: method)]
         snowmen.append(man)
     }
 
-    private func wayDown(_ p: Drift, _ id: UInt32, _ side: Float, climbed: Bool) -> [Step] {
+    /// `start` is the side he came up. He leaves on the other one, unless there is no room or his ladder is needed.
+    private func wayDown(_ p: Drift, _ id: UInt32, _ start: Float, climbed: Bool) -> [Step] {
         let way = nextDescent ?? Descent.allCases.filter { $0 != .climb || climbed }.randomElement()!
-        let x = landing(p, side)
+        let far = sideX(p, -start), climbs = way == .climb && climbed
+        let side = climbs || far < 20 || far > width - 20 ? start : -start
+        let x = landing(p, side), steps: [Step] = [.walk(side < 0 ? p.x + 8 : end(p) - 8), .face(side)]
         switch way {
-        case .climb where climbed, .umbrella, .jetpack: return [.descend(id, side: side, way), .act(.cheer, 1), .leave]
-        case .cushion: return [.face(side), .callHelp(at: x), .leap(to: x), .fall(.dive)]
-        default: return [.face(side), .act(.look, 1.5), .leap(to: x), .fall(.dive)]
+        case .climb where climbed, .umbrella, .jetpack: return steps + [.descend(id, side: side, way), .act(.cheer, 1), .leave]
+        case .cushion: return steps + [.callHelp(at: x), .leap(to: x), .fall(.dive)]
+        default: return steps + [.act(.look, 1.5), .leap(to: x), .fall(.dive)]
         }
     }
 
@@ -790,12 +796,21 @@ func testSnowmen() {
         fill(&s.drifts[7]!, 12); fill(&s.ground, 3)
         let before = s.drifts[7]!.h.reduce(0, +)
         s.nextDescent = Descent.allCases[(k + k / 7) % 5]
-        s.sendClimber(to: 7, side: side, climb)
+        let method = Snow.windowMethods[k % Snow.windowMethods.count]
+        s.sendClimber(to: 7, side: side, climb, with: method)
+        var from = Float.infinity, to = -Float.infinity, sweeps = 0, wasClearing = false
         var seconds: Float = 0, poses = Set<Pose>()
-        while s.snowmen.count > 2, seconds < 240 { poses.insert(s.snowmen[2].pose); step(); seconds += tick }
-        if isVerbose { print("\(climb) up, \(s.nextDescent!) down: \(Int(seconds)) s, \(Int(100 * s.drifts[7]!.h.reduce(0, +) / before)) % left, \(poses.count) animations") }
+        while s.snowmen.count > 2, seconds < 240 {
+            let man = s.snowmen[2]
+            poses.insert(man.pose)
+            if man.isClearing { from = min(from, man.x); to = max(to, man.x); sweeps += wasClearing ? 0 : 1 }
+            wasClearing = man.isClearing
+            step(); seconds += tick
+        }
+        if isVerbose { print("\(climb) up, \(method) from \(Int(from)) to \(Int(to)), \(s.nextDescent!) down: \(Int(seconds)) s, \(Int(100 * s.drifts[7]!.h.reduce(0, +) / before)) % left, \(poses.count) animations") }
         precondition(s.snowmen.count == 2, "the climber leaves again")
-        precondition(s.drifts[7]!.h.reduce(0, +) < before * 0.45, "the climber clears the window")
+        precondition(s.drifts[7]!.h.reduce(0, +) < before * 0.2, "the climber clears the window")
+        precondition(sweeps == 1 && from < 550 && to > 1150, "he goes once from one side to the other")
         precondition(!poses.isDisjoint(with: [.pullUp, .shot, .bounce]), "the climber was up there")
     }
 
