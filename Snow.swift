@@ -45,6 +45,8 @@ struct Window {
 struct Drift {
     static let columnWidth: Float = 2
     var x, y: Float
+    /// Bottom edge of the window.
+    var bottom: Float = 0
     var h: [Float]
     var limit: [Float]
     /// Columns no other window covers.
@@ -181,7 +183,7 @@ final class Snow {
             if dx != 0 || dy != 0 || columns != p.h.count { moved = true }
             let resized = columns != p.h.count
             p.resize(columns, keepLeft: dx == 0)
-            p.x = x; p.y = f.y
+            p.x = x; p.y = f.y; p.bottom = f.y + f.height
             let t = max(dt, 0.004)
             p.vx = resized ? 0 : max(-3000, min(3000, p.vx * 0.6 + dx / t * 0.4))
             p.vy = resized ? 0 : p.vy * 0.6 + dy / t * 0.4
@@ -332,10 +334,13 @@ final class Snow {
                     return true
                 } ?? false
                 if !holds { balls[k].on = nil; balls[k].vy = 0 }
-                if id == Self.groundID {
-                    for man in snowmen where (man.isClearing || man.pose == .push) && man.place == id && abs(balls[k].x - man.x - man.facing * 31) < balls[k].radius + 8 {
+                if holds {
+                    // Whoever clears snow pushes the balls along, on a window also those right at his feet.
+                    for man in snowmen where (man.isClearing || man.pose == .push) && man.place == id {
+                        let ahead = (balls[k].x - man.x) * man.facing, r = balls[k].radius
+                        guard ahead > (id == Self.groundID ? 23 - r : -20), ahead < 39 + r else { continue }
                         balls[k].x = man.x + man.facing * 31 + man.facing * (balls[k].radius + 2)
-                        balls[k].vx = man.facing * 50
+                        balls[k].vx = man.facing * (id == Self.groundID ? 50 : 120)
                     }
                 }
             } else {
@@ -507,7 +512,7 @@ final class Snow {
 /// `Snowfall --test`
 func selfTest() {
     let s = Snow(width: 1000, height: 700, top: 30)
-    s.snowmen = []
+    s.snowmen = []; s.climberPause = .infinity
     let back = Window(id: 1, x: 100, y: 300, width: 400, height: 200)
     let front = Window(id: 2, x: 300, y: 200, width: 400, height: 300)
     let full = Window(id: 3, x: 0, y: 30, width: 1000, height: 670)

@@ -58,6 +58,8 @@ struct Snowman {
     let id: Int
     /// Hat and scarf.
     let style: Int
+    /// The window he was called for, until it is clear.
+    var window: UInt32?
     var x: Float
     /// 1 to the right, -1 to the left.
     var facing: Float = 1
@@ -183,8 +185,14 @@ extension Snow {
         // Moves along with his window, unless it is torn away under his feet.
         if let place = man.place, place != Self.groundID {
             if let p = visible.contains(place) ? drifts[place] : nil, abs(p.vx) < 900, p.vy < 700 {
-                man.x += p.x - (man.windowX ?? p.x)
+                let shift = p.x - (man.windowX ?? p.x)
+                man.x += shift
                 man.windowX = p.x
+                // His ladder or rope stays at the window.
+                if let x = man.prop?.x {
+                    man.prop!.x = sideX(p, x + shift < p.x + Float(p.h.count) ? -1 : 1)
+                    man.prop!.top = height - p.y
+                }
                 man.x = max(p.x + 8, min(end(p) - 8, man.x))
                 man.y = height - p.y + depth(at: man.x, on: p)
             } else { startFalling(&man) }
@@ -359,11 +367,13 @@ extension Snow {
             man.place = nil
             // Nobody has ever steered a jetpack in a straight line.
             man.x = sideX(p, side) + (climb == .jetpack ? side * (14 + 13 * sinf(t * 5)) : 0); man.facing = -side
-            man.prop = .init(climb: climb, x: man.x, bottom: foot, top: top)
-            let pose: Pose = [.ladder: .ladder, .rope: .rope, .plungers: .plungers, .jetpack: .jetpack][climb] ?? .balloon
+            // Plungers only stick to the window. Below it he needs a short ladder.
+            let edge = height - p.bottom, needsLadder = climb == .plungers && edge > foot + 20
+            man.prop = needsLadder ? .init(climb: .ladder, x: man.x, bottom: foot, top: edge + 15) : .init(climb: climb, x: man.x, bottom: foot, top: top)
+            let pose: Pose = needsLadder && man.y < edge - 5 ? .ladder : [.ladder: .ladder, .rope: .rope, .plungers: .plungers, .jetpack: .jetpack][climb] ?? .balloon
             set(&man, pose)
             guard t > 0.6 else { return false }
-            let speed: Float = climb == .jetpack ? 170 : climb == .plungers ? 60 : 80
+            let speed: Float = climb == .jetpack ? 170 : pose == .plungers ? 60 : 80
             man.y += max(speed, top / 9) * dt
             if man.y >= top - 26 { set(&man, .pullUp) }
             return false
@@ -376,6 +386,7 @@ extension Snow {
             return false
 
         case .goDown(let id, let side):
+            man.window = nil
             guard let p = visible.contains(id) ? drifts[id] : nil else { startFalling(&man); return false }
             man.script = wayDown(p, id, side, climbed: man.prop != nil)
             man.stepTime = 0
@@ -384,19 +395,20 @@ extension Snow {
         case .descend(let id, let side, let way):
             guard let p = visible.contains(id) ? drifts[id] : nil else { startFalling(&man); return false }
             man.place = nil
-            let floor = depth(at: man.x)
+            let floor = depth(at: man.x), top = height - p.y
             let goal = way == .climb ? sideX(p, side) : landing(p, side)
             man.x += max(-90 * dt, min(90 * dt, goal - man.x))
+            if man.prop != nil { man.prop!.x = goal; man.prop!.top = top }
             switch way {
             case .climb:
                 set(&man, man.prop?.climb == .rope ? .rope : .ladder)
                 man.facing = -side
                 man.y -= max(110, height / 8) * dt
             case .jetpack:
-                set(&man, .jetpack); man.y -= 130 * dt
+                set(&man, .jetpack); man.y -= max(130, top / 5) * dt
             default:
                 set(&man, .umbrella)
-                man.x += 14 * sinf(t * 2.4) * dt; man.y -= 75 * dt
+                man.x += 14 * sinf(t * 2.4) * dt; man.y -= max(75, top / 9) * dt
             }
             guard man.y <= floor else { return false }
             man.y = floor; man.prop = nil; man.place = Self.groundID
@@ -405,6 +417,8 @@ extension Snow {
         case .callHelp(let x):
             if man.phase == 0 {
                 man.phase = 1; man.prop = nil
+                // The two below can only help one at a time. The others jump anyway.
+                if snowmen.contains(where: { $0.id != man.id && $0.id > 1 && $0.pose == .beckon }) { return true }
                 for j in snowmen.indices where snowmen[j].id < 2 && snowmen[j].place == Self.groundID && snowmen[j].sunk == 0 {
                     snowmen[j].feud = 0
                     let from: Float = snowmen[j].id == 0 ? -1 : 1
@@ -459,8 +473,10 @@ extension Snow {
         func speed(_ h: Float) -> Float { (1800 * max(10, h)).squareRoot() }
         func launch() {
             let goal = side < 0 ? p.x + 70 : end(p) - 70
-            man.vy = speed(top + 90 - man.y)
-            man.vx = (goal - man.x) / (man.vy / 900 + 0.447)
+            // High above the window, but not out of the screen.
+            let over = max(25, min(90, height - top - Snowman.height))
+            man.vy = speed(top + over - man.y)
+            man.vx = (goal - man.x) / (man.vy / 900 + (over / 450).squareRoot())
             man.phase = 9
             set(&man, isCannon ? .shot : .bounce)
         }
@@ -481,7 +497,7 @@ extension Snow {
         if man.phase < 9 {   // still bouncing, higher every time
             if man.vy < 0, man.y <= foot + 22 {
                 man.y = foot + 22; man.phase += 1
-                if man.phase == 3 { launch() } else { man.vy = speed(man.phase == 1 ? 110 : min(260, top * 0.6)) }
+                if man.phase == 3 { launch() } else { man.vy = speed(top * (man.phase == 1 ? 0.25 : 0.55)) }
             }
             return false
         }
@@ -688,14 +704,15 @@ extension Snow {
     private func sideX(_ p: Drift, _ side: Float) -> Float { side < 0 ? p.x - 20 : end(p) + 20 }
     private func landing(_ p: Drift, _ side: Float) -> Float { max(45, min(width - 45, sideX(p, side) + side * 55)) }
 
-    /// Someone comes in from the side when a window carries too much snow.
+    /// Someone comes in from the side for every window that carries too much snow.
     private func callClimber(_ dt: Float) {
         climberPause -= dt
-        guard climberPause <= 0, snowmen.count == 2 else { return }
-        climberPause = 1
-        for id in visible {
+        guard climberPause <= 0 else { return }
+        climberPause = .random(in: 0.5...1.5)   // one after the other, not all in step
+        for id in visible where !snowmen.contains(where: { $0.window == id }) {
             let p = drifts[id]!
-            guard p.h.count > 80, p.h.reduce(0, +) > 7 * Float(p.h.count), height - p.y > 120, abs(p.vx) < 1 else { continue }
+            let snow = balls.reduce(p.h.reduce(0, +)) { $1.on == id ? $0 + $1.snow : $0 }
+            guard p.h.count > 80, snow > 7 * Float(p.h.count), height - p.y > 120, abs(p.vx) < 1 else { continue }
             let sides = [Float(-1), 1].filter {
                 let x = sideX(p, $0)
                 return x > 20 && x < width - 20 && p.exposed[$0 < 0 ? 12 : p.exposed.count - 13]
@@ -712,9 +729,9 @@ extension Snow {
     func sendClimber(to id: UInt32, side: Float, _ climb: Climb, with method: Method = windowMethods.randomElement()!) {
         guard let p = drifts[id] else { return }
         climberCount += 1
-        climberPause = 25
         let x = sideX(p, side), from = x < width / 2 ? -Float(40) : width + 40
         var man = Snowman(id: 1 + climberCount, style: 2 + climberCount % 2, x: from)
+        man.window = id
         // Cannon and trampoline need a little distance.
         let start = max(45, min(width - 45, x + side * (climb == .cannon ? 150 : climb == .trampoline ? 45 : 0)))
         man.script = [.walk(start), .face(-side), .act(.notice, 1), .climb(id, side: side, climb), .clearWindow(id, side: side, with: method)]
@@ -859,6 +876,64 @@ func testSnowmen() {
         }
         precondition(isHit && deepest >= least, "a ball of \(snow) hits")
     }
+
+    // Snowballs on a window go down with the snow.
+    for (k, method) in Snow.windowMethods.enumerated() {
+        let s = quiet(), side: Float = k % 2 == 0 ? -1 : 1
+        func step() { _ = s.update(windows: [window], dt: tick, exists: { _ in true }); s.step(tick) }
+        step(); fill(&s.drifts[7]!, 6)
+        for (n, x) in [Float(510), 700, 760, 1000, 1188].enumerated() { s.balls.append(Ball(x: x, y: 500, snow: Float(150 + n * 200), on: 7, id: 90 + n)) }
+        s.sendClimber(to: 7, side: side, .jetpack, with: method)
+        for _ in 0..<(150 * 30) where s.snowmen.count > 2 { step() }
+        let left = s.balls.filter { $0.on == 7 }.count
+        if isVerbose { print("balls after \(method): \(left)") }
+        precondition(left == 0 && s.snowmen.count == 2, "no ball stays on the window")
+    }
+
+    // Every way up and down fits the height of the window, high up, low down and with nothing below.
+    for (k, climb) in Climb.allCases.enumerated() { for (n, y) in [Float(70), 350, 900].enumerated() {
+        let s = quiet()
+        var w = Window(id: 7, x: 500, y: y, width: 700, height: 120)
+        func step() { _ = s.update(windows: [w], dt: tick, exists: { _ in true }); s.step(tick) }
+        step(); fill(&s.drifts[7]!, 9)
+        s.nextDescent = Descent.allCases[(k + n) % 5]
+        s.sendClimber(to: 7, side: 1, climb)
+        var seconds: Float = 0, arrival: Float = 0, highest: Float = 0
+        while s.snowmen.count > 2, seconds < 200 {
+            step(); seconds += tick
+            guard s.snowmen.count > 2 else { break }
+            let man = s.snowmen[2]
+            highest = max(highest, man.y)
+            precondition(man.pose != .plungers || man.y > 1100 - w.y - w.height - 12, "plungers stick to the window, not to the air")
+            if man.place == 7 {
+                if arrival == 0 { arrival = seconds }
+                w = Window(id: 7, x: min(560, w.x + 1), y: y, width: 700, height: 120)   // someone moves the window
+                if let prop = man.prop { precondition(abs(prop.x - s.drifts[7]!.x - 706) < 3, "the ladder stays at the window") }
+            }
+        }
+        if isVerbose { print("\(climb) to \(Int(1100 - y)), \(s.nextDescent!) down: up after \(Int(arrival)) s, done after \(Int(seconds)) s, highest \(Int(highest))") }
+        precondition(arrival > 0 && s.snowmen.count == 2, "he gets up and down")
+        precondition(highest + Snowman.height < 1130, "nobody flies out of the screen")
+    } }
+
+    // Many full windows at once: everyone gets a climber of their own.
+    let many = quiet()
+    var windows: [Window] = []
+    for k in 0..<6 { windows.append(Window(id: UInt32(20 + k), x: Float(120 + k % 3 * 520), y: k < 3 ? 250 : 650, width: 400, height: 200)) }
+    _ = many.update(windows: windows, dt: tick, exists: { _ in true }); many.step(tick)
+    for w in windows { fill(&many.drifts[w.id]!, 12) }
+    many.climberPause = 0
+    var crowd = 0, crowdTime: Float = 0
+    repeat {
+        _ = many.update(windows: windows, dt: tick, exists: { _ in true }); many.step(tick); crowdTime += tick
+        crowd = max(crowd, many.snowmen.count - 2)
+        let called = many.snowmen.compactMap(\.window)
+        precondition(Set(called).count == called.count, "one climber per window")
+    } while many.snowmen.count > 2 && crowdTime < 300
+    var most: Float = 0
+    for w in windows { let h = many.drifts[w.id]!.h; most = max(most, h.reduce(0, +) / Float(h.count)) }
+    if isVerbose { print("six windows: \(crowd) climbers at once, \(many.climberCount) in all, \(Int(crowdTime)) s, fullest window \(most)") }
+    precondition(crowd >= 6 && many.snowmen.count == 2 && most < 7, "every window gets cleared")
 
     for intensity in [Float(0.4), 1, 3] {
         let s = Snow(width: 1700, height: 1100, top: 30)
