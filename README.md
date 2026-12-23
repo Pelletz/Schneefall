@@ -28,6 +28,9 @@
 - Two pixel snowmen keep the bottom of the screen clear. They have ten ways to do it: shovel, broom, leaf blower, snow blower, belly slide, eating it all and spitting it out, and more.
 - They fool around: they roll snowballs and throw them at each other. A small one hits the face, a big one buries the other. Some take revenge, some cry, and in the end they make up.
 - What one does reaches the others. They push big heaps together, dig each other out and hold the ladder, or shake it until someone falls. Snow dumped from a window buries whoever stands below, and he throws a snowball back up. The leaf blower and the belly slider sweep others away.
+
+<img align="right" src="assets/snowman-jetpack.gif" width="176" alt="A snowman flies with a jetpack">
+
 - When a window carries too much snow, a climber comes in from the side. Several full windows get one each, all at the same time. Each goes up by ladder, rope, plungers, jetpack, balloon, trampoline or cannon, clears the window, and comes down by umbrella or jumps into a pile of snow the other two push together for him.
 - Close a window and its snow falls down in pieces. Minimized windows keep theirs.
 - Clicks go straight through the snow.
@@ -36,8 +39,6 @@
 Use the snowflake in the menu bar to change the intensity or quit.
 
 ## Files
-
-<img align="right" src="assets/snowman-at-work.gif" width="176" alt="A snowman shovels snow">
 
 | File | Contents |
 |---|---|
@@ -48,7 +49,7 @@ Use the snowflake in the menu bar to change the intensity or quit.
 
 ## Build
 
-<img align="right" src="assets/snowman-jetpack.gif" width="176" alt="A snowman flies with a jetpack">
+<img align="right" src="assets/snowman-at-work.gif" width="176" alt="A snowman shovels snow">
 
 **Requirements**
 
