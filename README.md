@@ -38,6 +38,13 @@
 
 Use the snowflake in the menu bar to change the intensity or quit.
 
+## Download
+
+Get the `.dmg` from the [latest release](https://github.com/Pelletz/Snowfall/releases/latest). It is built for macOS 11 or newer, on Apple Silicon and Intel.
+
+1. Open the `.dmg` and drag Snowfall onto Applications.
+2. Snowfall is not signed with an Apple Developer ID, so macOS blocks the first start. Open it once, then click **Open Anyway** in **System Settings → Privacy & Security**.
+
 ## Files
 
 | File | Contents |
@@ -63,4 +70,4 @@ Use the snowflake in the menu bar to change the intensity or quit.
 open Snowfall.app
 ```
 
-`build.sh` also runs the simulation's self-test.
+`build.sh` also runs the simulation's self-test. `release.sh` makes the `.dmg`.
