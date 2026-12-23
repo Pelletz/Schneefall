@@ -1,0 +1,17 @@
+on: { push: { branches: [release-check] } }
+permissions: {}
+jobs:
+  check:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-15, macos-14] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - run: |
+          sw_vers; uname -m
+          curl -fsSLO https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/Snowfall-1.0.dmg
+          shasum -a 256 Snowfall-1.0.dmg
+          hdiutil attach -quiet -mountpoint m Snowfall-1.0.dmg; ls m
+          cp -R m/Snowfall.app .; codesign --verify --strict Snowfall.app
+          Snowfall.app/Contents/MacOS/Snowfall --test
+          Snowfall.app/Contents/MacOS/Snowfall > log.txt 2>&1 & p=$!
+          sleep 15; if kill -0 $p; then echo STILL RUNNING; ps -o %cpu,rss -p $p; else echo CRASHED; cat log.txt; exit 1; fi
