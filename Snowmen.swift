@@ -547,7 +547,7 @@ extension Snow {
             let floor = depth(at: man.x), top = height - p.y
             let goal = way == .climb ? sideX(p, side) : landing(p, side)
             man.x += max(-90 * dt, min(90 * dt, goal - man.x))
-            if man.prop != nil { man.prop!.x = goal; man.prop!.top = top }
+            if way != .climb { man.prop = nil } else if man.prop != nil { man.prop!.x = goal; man.prop!.top = top }
             switch way {
             case .climb:
                 set(&man, man.prop?.climb == .rope ? .rope : .ladder)
@@ -1096,6 +1096,7 @@ func testSnowmen() {
                 w = Window(id: 7, x: min(560, w.x + 1), y: y, width: 700, height: 120)   // someone moves the window
                 if let prop = man.prop { precondition(abs(prop.x - s.drifts[7]!.x - 706) < 3, "the ladder stays at the window") }
             }
+            precondition(![.umbrella, .dive].contains(man.pose) || man.prop == nil, "nobody takes the ladder along through the air")
         }
         if isVerbose { print("\(climb) to \(Int(1100 - y)), \(s.nextDescent!) down: up after \(Int(arrival)) s, done after \(Int(seconds)) s, highest \(Int(highest))") }
         precondition(arrival > 0 && s.snowmen.count == 2, "he gets up and down")

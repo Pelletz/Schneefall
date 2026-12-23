@@ -1,6 +1,26 @@
-# Snowfall
+<p align="center"><img src="assets/snowman.gif" width="192" alt="A pixel snowman waves and drinks cocoa"></p>
 
-Snow for your Mac. It falls across the screen and settles on your windows.
+<h1 align="center">Snowfall</h1>
+
+<p align="center">
+  <b>Snow for your Mac.</b><br>
+  It falls across the screen and settles on your windows.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Swift-AppKit%20%2B%20Metal-57606a?style=flat-square&logo=swift&logoColor=white&labelColor=24292f" alt="Swift, AppKit and Metal">
+  <img src="https://img.shields.io/badge/platform-macOS-57606a?style=flat-square&labelColor=24292f" alt="Platform: macOS">
+  <img src="https://img.shields.io/badge/permissions-none-57606a?style=flat-square&labelColor=24292f" alt="Permissions: none">
+</p>
+
+<p align="center"><img src="assets/demo.gif" width="900" alt="Snowfall's simulation with two windows: one snowman is shot up out of a cannon, one climbs a ladder, both clear the snow and float down with umbrellas while the two below throw a snowball"></p>
+
+> [!NOTE]
+> The app only reads the position and size of windows, never their titles or contents, and the position of the mouse. It needs no permissions.
+
+## Features
+
+<img align="right" src="assets/snowman-fight.gif" width="176" alt="A snowman throws a snowball and laughs">
 
 - Snow collects on the top edge of every visible window and at the bottom of the screen.
 - It has inertia: drag a window sideways and the snow slides the other way, pull hard and it slides off the edge. Shake the window and whole chunks break off, fall and settle on whatever is below.
@@ -15,18 +35,9 @@ Snow for your Mac. It falls across the screen and settles on your windows.
 
 Use the snowflake in the menu bar to change the intensity or quit.
 
-## Build
-
-Needs macOS and the Xcode Command Line Tools (`xcode-select --install`).
-
-```bash
-./build.sh
-open Snowfall.app
-```
-
-`build.sh` also runs the simulation's self-test.
-
 ## Files
+
+<img align="right" src="assets/snowman-at-work.gif" width="176" alt="A snowman shovels snow">
 
 | File | Contents |
 |---|---|
@@ -35,4 +46,20 @@ open Snowfall.app
 | `SnowmanLayer.swift` | Pixel art and animations |
 | `main.swift` | Transparent window, Metal rendering, menu |
 
-The app only reads the position and size of windows, never their titles or contents, and the position of the mouse. It needs no permissions.
+## Build
+
+<img align="right" src="assets/snowman-jetpack.gif" width="176" alt="A snowman flies with a jetpack">
+
+**Requirements**
+
+- macOS
+- The Xcode Command Line Tools (`xcode-select --install`)
+
+**Build and run**
+
+```bash
+./build.sh
+open Snowfall.app
+```
+
+`build.sh` also runs the simulation's self-test.
